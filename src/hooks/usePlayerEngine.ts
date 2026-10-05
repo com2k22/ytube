@@ -335,9 +335,32 @@ export function usePlayerEngine({
       onExit();
       return;
     }
+    if (!nextVideo) return;
+    // LỖI ĐÃ SỬA (điện thoại, màn hình đang KHOÁ): nghe audio Google Drive/Dropbox hết bài
+    // mà màn hình đang khoá thì trước đây KHÔNG tự chuyển bài — dù cùng tình huống này, mở
+    // khoá màn hình rồi nghe tiếp thì lại hoạt động bình thường. Nguyên nhân: đường tự
+    // chuyển bài bình thường (nhánh else bên dưới) đợi 3 giây — qua 3 lượt hẹn giờ
+    // `setTimeout` — trước khi THẬT SỰ gọi goToVideo(). Khi màn hình khoá/app chạy ở NỀN,
+    // trình duyệt di động (rõ nhất trên Safari/iPhone) CHỦ ĐỘNG "bóp" tốc độ các hẹn giờ JS
+    // này, VÀ — quan trọng hơn — nếu lệnh phát (play()) của bài kế tiếp không chạy ngay
+    // trong CÙNG MỘT NHỊP xử lý sự kiện "bài vừa hết" (onEnded) mà phải đợi qua nhiều bước
+    // hẹn giờ như vậy, trình duyệt dễ coi đó là "tự phát không xin phép" (không còn được
+    // tính là PHẦN NỐI TIẾP của phiên nghe đang được phép) và CHẶN LUÔN — audio đứng im ở
+    // bài cũ dù đã hết, phải tự mở app ra bấm lại mới nghe tiếp được.
+    //
+    // Cách sửa: khi phát hiện màn hình đang khoá/app ở nền (document.visibilityState ===
+    // 'hidden'), BỎ HẲN bước đếm ngược 3 giây — gọi goToVideo() NGAY LẬP TỨC, ngay trong
+    // cùng nhịp xử lý sự kiện "bài vừa hết", để lệnh phát bài kế tiếp có cơ hội cao nhất
+    // được trình duyệt coi là hợp lệ. Màn hình ĐANG MỞ (TV/iPad/máy tính, hoặc điện thoại
+    // đang cầm xem) thì vẫn giữ đếm ngược 3 giây như cũ — không ảnh hưởng, vì đây là lúc bé/
+    // bố mẹ có thể bấm "✋ Dừng lại" nếu không muốn nghe/xem tiếp.
+    if (document.visibilityState === 'hidden') {
+      goToVideo(nextVideo);
+      return;
+    }
     // Còn video kế tiếp trong danh sách → đếm ngược 3 giây rồi tự phát.
-    if (nextVideo) setAutoNextIn(3);
-  }, [session?.end_after_current, onExit, nextVideo]);
+    setAutoNextIn(3);
+  }, [session?.end_after_current, onExit, nextVideo, goToVideo]);
 
   /**
    * Đồng hồ đếm ngược tự chuyển video. Tách riêng khỏi handleEnded để React quản lý được
