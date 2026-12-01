@@ -56,28 +56,55 @@ function parseSpec(spec, durationSeconds) {
     .filter(Boolean);
 }
 
+/** Thử lần lượt vài "loại trình phát" của YouTube — máy chủ (không phải trình duyệt thật) hay bị
+    YouTube hỏi "bạn có phải robot", loại nào trả lời được thì dùng loại đó. */
+const CLIENTS = [
+  { clientName: 'TVHTML5_SIMPLY_EMBEDDED_PLAYER', clientVersion: '2.0' },
+  { clientName: 'WEB_EMBEDDED_PLAYER', clientVersion: '1.20241126.01.00' },
+  { clientName: 'IOS', clientVersion: '19.45.4', deviceModel: 'iPhone16,2', osName: 'iOS', osVersion: '18.1.0.22B83' },
+  { clientName: 'ANDROID', clientVersion: '19.44.38', androidSdkVersion: 34, osName: 'Android', osVersion: '14' },
+  { clientName: 'WEB', clientVersion: '2.20241126.01.00' },
+];
+
+async function askPlayer(v, client) {
+  const res = await fetch('https://www.youtube.com/youtubei/v1/player?prettyPrint=false', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'Accept-Language': 'vi,en;q=0.8' },
+    body: JSON.stringify({
+      videoId: v,
+      context: {
+        client: { ...client, hl: 'vi', gl: 'VN' },
+        thirdParty: { embedUrl: 'https://www.youtube.com/' },
+      },
+    }),
+  });
+  if (!res.ok) return { status: `http ${res.status}` };
+  const data = await res.json();
+  return {
+    status: data?.playabilityStatus?.status || 'unknown',
+    duration: Number(data?.videoDetails?.lengthSeconds) || 0,
+    spec: data?.storyboards?.playerStoryboardSpecRenderer?.spec || null,
+  };
+}
+
 export default async function handler(req) {
   const url = new URL(req.url);
   const v = url.searchParams.get('v') || '';
+  const debug = url.searchParams.get('debug') === '1';
   if (!/^[\w-]{11}$/.test(v)) return json({ levels: [] }, MISS_CACHE);
 
-  try {
-    const res = await fetch('https://www.youtube.com/youtubei/v1/player?prettyPrint=false', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'Accept-Language': 'vi,en;q=0.8' },
-      body: JSON.stringify({
-        videoId: v,
-        context: { client: { clientName: 'WEB', clientVersion: '2.20241126.01.00', hl: 'vi', gl: 'VN' } },
-      }),
-    });
-    if (!res.ok) return json({ levels: [] }, MISS_CACHE);
-    const data = await res.json();
-    const duration = Number(data?.videoDetails?.lengthSeconds) || 0;
-    const spec = data?.storyboards?.playerStoryboardSpecRenderer?.spec;
-    if (!spec) return json({ levels: [], duration }, MISS_CACHE);
-    const levels = parseSpec(spec, duration).filter((l) => l.url.indexOf('$M') >= 0 || l.count <= l.cols * l.rows);
-    return json({ levels, duration }, levels.length > 0 ? OK_CACHE : MISS_CACHE);
-  } catch {
-    return json({ levels: [] }, MISS_CACHE);
+  const tried = [];
+  for (const client of CLIENTS) {
+    try {
+      const r = await askPlayer(v, client);
+      tried.push(`${client.clientName}: ${r.status}${r.spec ? ' +spec' : ''}`);
+      if (!r.spec) continue;
+      const levels = parseSpec(r.spec, r.duration).filter((l) => l.url.indexOf('$M') >= 0 || l.count <= l.cols * l.rows);
+      if (levels.length === 0) continue;
+      return json(debug ? { levels, duration: r.duration, tried } : { levels, duration: r.duration }, debug ? 'no-store' : OK_CACHE);
+    } catch (err) {
+      tried.push(`${client.clientName}: error ${String(err).slice(0, 80)}`);
+    }
   }
+  return json(debug ? { levels: [], tried } : { levels: [] }, debug ? 'no-store' : MISS_CACHE);
 }
