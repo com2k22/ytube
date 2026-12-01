@@ -5,7 +5,7 @@ import { useToast } from '@/components/common/Toast';
 
 const isFourDigits = (v: string) => /^\d{4}$/.test(v);
 
-/** ChangePinCard — đổi mã PIN phụ huynh (yêu cầu nhập đúng PIN cũ trước). */
+/** ChangePinCard — đổi mã PIN phụ huynh của RIÊNG gia đình mình (yêu cầu nhập đúng PIN cũ trước). */
 export function ChangePinCard() {
   const [oldPin, setOldPin] = useState('');
   const [newPin, setNewPin] = useState('');
@@ -30,13 +30,19 @@ export function ChangePinCard() {
       return;
     }
     setSaving(true);
-    const ok = await changePin(oldPin, newPin);
+    const result = await changePin(oldPin, newPin);
     setSaving(false);
-    if (ok) {
+    if (result === 'ok') {
       showToast('Đã đổi mã PIN thành công');
       setOldPin('');
       setNewPin('');
       setConfirmPin('');
+    } else if (result === 'locked') {
+      setError('Nhập sai nhiều lần — tạm khoá 5 phút, thử lại sau nhé.');
+    } else if (result === 'error') {
+      setError('Có lỗi kết nối — thử lại nhé.');
+    } else if (result === 'invalid') {
+      setError('Mã PIN gồm đúng 4 chữ số.');
     } else {
       setError('Mã PIN cũ không đúng — thử lại nhé.');
     }

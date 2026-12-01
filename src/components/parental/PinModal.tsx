@@ -9,12 +9,13 @@ interface Props {
 
 const KEYS = ['1', '2', '3', '4', '5', '6', '7', '8', '9', 'xóa', '0', 'nhập'];
 
-/** Modal nhập mã PIN phụ huynh — xác thực qua RPC verify_parent_pin (không lộ PIN thật). */
+/** Modal nhập mã PIN phụ huynh — xác thực qua RPC check_family_pin, PIN riêng của từng gia
+    đình (không lộ PIN thật). */
 export function PinModal({ open, onClose, onSuccess }: Props) {
   const [pin, setPin] = useState('');
   const [error, setError] = useState('');
   const [shake, setShake] = useState(false);
-  const { verifyPin, verifying } = useParentalPin();
+  const { checkPin, verifying } = useParentalPin();
 
   useEffect(() => {
     if (open) {
@@ -24,11 +25,15 @@ export function PinModal({ open, onClose, onSuccess }: Props) {
   }, [open]);
 
   const submit = async (candidate: string) => {
-    const ok = await verifyPin(candidate);
-    if (ok) {
+    const result = await checkPin(candidate);
+    if (result === 'ok') {
       onSuccess();
     } else {
-      setError('Sai mã PIN, thử lại nhé');
+      setError(
+        result === 'locked'
+          ? 'Nhập sai nhiều lần — tạm khoá 5 phút, thử lại sau nhé'
+          : 'Sai mã PIN, thử lại nhé'
+      );
       setShake(true);
       setTimeout(() => setShake(false), 350);
       setPin('');

@@ -3,8 +3,21 @@
 Đây là code thật của ứng dụng đã được bạn duyệt qua các bản demo. Tài liệu này viết cho
 người **không phải lập trình viên**, làm theo từng bước là chạy được.
 
-**Phiên bản hiện tại: v1.3.0** — xem mục "Có gì mới ở v1.3.0" ngay dưới đây, và mục
+**Phiên bản hiện tại: v1.3.1** — xem mục "Có gì mới ở v1.3.1" ngay dưới đây, và mục
 **7. Lịch sử phiên bản** ở cuối tài liệu cho các bản trước.
+
+## Có gì mới ở v1.3.1 — mã PIN riêng cho từng gia đình
+
+⚠️ Cần chạy thêm `supabase/024_family_pin.sql` (sau file 023) trong SQL Editor của Supabase.
+
+- **Mỗi gia đình 1 mã PIN riêng.** Trước đây cả hệ thống chỉ có đúng 1 mã PIN dùng chung — nhà
+  này đổi PIN thì nhà kia cũng bị đổi theo. Lúc chạy file 024, mỗi gia đình đang có giữ NGUYÊN
+  mã PIN đang dùng (không ai bị đổi PIN bất ngờ); từ đó đổi PIN ở nhà nào chỉ ảnh hưởng nhà đó.
+  Gia đình mới tạo: PIN mặc định `1234`.
+- **Chống dò mã PIN:** nhập sai 8 lần trong 15 phút thì tạm khoá 5 phút (màn hình nhập PIN báo rõ).
+- Đổi PIN chỉ làm được khi bố mẹ đã đăng nhập Google (Khu vực Bố mẹ → Tài khoản → Đổi mã PIN).
+- File 024 cũng xoá hẳn "lối nhập dữ liệu tạm" dùng lúc chuyển máy chủ Tokyo → Singapore.
+- Chưa chạy file 024 thì app tự dùng PIN chung như cũ — không bao giờ bị kẹt không nhập được PIN.
 
 ## Có gì mới ở v1.3.0 — xem tiếp đúng chỗ, tua kiểu YouTube TV
 
@@ -184,8 +197,9 @@ phát lại khi nội dung tải chậm gặp lỗi mạng, tự chuyển bài l
 
 1. Vào https://supabase.com, tạo project mới (chọn khu vực gần Việt Nam, ví dụ Singapore).
 2. **Cách nhanh (khuyên dùng):** vào **SQL Editor > New query**, dán toàn bộ nội dung file
-   `supabase/000_full_schema.sql`, bấm **Run**, rồi làm tương tự với
-   `supabase/023_client_errors_and_cleanup.sql` — xong, BỎ QUA bước 3 bên dưới. File 000 đã
+   `supabase/000_full_schema.sql`, bấm **Run**, rồi làm tương tự LẦN LƯỢT với
+   `supabase/023_client_errors_and_cleanup.sql` và `supabase/024_family_pin.sql` — xong, BỎ QUA
+   bước 3 bên dưới. File 000 đã
    gồm sẵn mọi thay đổi của các file 001 → 022.
    **Cách cũ:** dán toàn bộ nội dung file `supabase/001_schema.sql`, bấm **Run**, rồi:
 3. (Chỉ khi dùng cách cũ) Làm tương tự, LẦN LƯỢT theo đúng số thứ tự, với TẤT CẢ các file còn lại trong thư mục
