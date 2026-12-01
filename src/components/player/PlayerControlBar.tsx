@@ -4,8 +4,6 @@ interface Props {
   open: boolean;
   actions: PanelAction[];
   activeIndex: number;
-  /** Nhãn khi đang tua ("⏩ 3:20") — hiện giữa màn hình, không phụ thuộc bảng điều khiển. */
-  seekLabel: string | null;
 }
 
 /**
@@ -19,11 +17,10 @@ interface Props {
  * Cố ý KHÔNG hiện dòng nhắc cách dùng phím: xem phim thì màn hình phải sạch, dòng chữ nằm
  * đè lên video gây rối mắt. Ai cần thì bấm ▲ là ra đủ nút.
  */
-export function PlayerControlBar({ open, actions, activeIndex, seekLabel }: Props) {
+export function PlayerControlBar({ open, actions, activeIndex }: Props) {
   return (
     <>
-      {seekLabel && <div className="player-seek-badge">{seekLabel}</div>}
-
+      {/* Thanh tua (trước đây là nhãn "⏩ 3:20" giữa màn hình) giờ là SeekOverlay.tsx. */}
       {open && (
         <div className="player-panel">
           {actions.map((a, i) => (

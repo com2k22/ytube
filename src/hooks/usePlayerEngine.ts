@@ -16,6 +16,14 @@ const MAX_TICK_GAP_SECONDS = 15;
     phòng trường hợp tua/nhảy vị trí bất thường. */
 const MAX_CATCHUP_SECONDS = 120;
 
+/** XEM TIẾP ĐÚNG CHỖ: chỉ mở lại giữa chừng khi lần trước đã xem được ít nhất bấy nhiêu giây
+    (xem vài giây đầu rồi thoát thì coi như chưa xem, mở lại từ đầu)... */
+const RESUME_MIN_SECONDS = 15;
+/** ...và chưa xem gần hết (từ mức % này trở lên coi như đã xem xong → mở lại từ đầu). */
+const RESUME_MAX_PERCENT = 95;
+/** Lùi lại vài giây so với chỗ đã dừng, để bé nhớ lại mạch đang xem. */
+const RESUME_REWIND_SECONDS = 3;
+
 /** Các tham số xác định "đang phát video nào" — TRÙNG với các tham số query string mà
     PlayerPage.tsx (TV/iPad/máy tính) vẫn dùng lâu nay (?sourceId=&videoId=&directUrl=&
     title=&playlistId=), nhưng tách thành 1 object riêng để dùng được ở CẢ 2 nơi: PlayerPage
@@ -105,7 +113,12 @@ export function usePlayerEngine({
   // phải chờ tải xong mới phát được video hiện tại, vì kind/ytVideoId/directUrl đã lấy
   // thẳng từ tham số truyền vào rồi).
   const { sources: allSources } = useAllowedSources(activeProfile?.id ?? null);
-  const { saveProgress } = useWatchProgress(activeProfile?.id ?? null);
+  const {
+    saveProgress,
+    rows: progressRows,
+    loading: progressLoading,
+    loadedProfileId: progressProfileId,
+  } = useWatchProgress(activeProfile?.id ?? null);
   const { session, startSession, heartbeat } = useWatchSession(activeProfile?.id ?? null);
   /** Toàn bộ video của playlist, ĐÚNG THỨ TỰ (kể cả video đang phát). */
   const [playlistVideos, setPlaylistVideos] = useState<ResolvedVideo[]>([]);
@@ -205,6 +218,33 @@ export function usePlayerEngine({
   // dưới) nên phải so khớp với `directUrl`, không phải `ytVideoId`, trong trường hợp đó.
   const currentKey = kind === 'direct' ? directUrl : ytVideoId;
   const currentIndex = playlistVideos.findIndex((v) => v.videoId === currentKey);
+
+  // ===================================================================================
+  // XEM TIẾP ĐÚNG CHỖ ĐANG XEM DỞ
+  // -----------------------------------------------------------------------------------
+  // Mỗi lần mở 1 video (kể cả tự chuyển sang tập kế tiếp), đọc lại tiến độ đã lưu của ĐÚNG
+  // video đó (bảng watch_progress) — đang xem dở thì trình phát mở thẳng tại chỗ đó (lùi 3 giây).
+  // Tính ĐÚNG 1 LẦN cho mỗi video rồi giữ nguyên: trong lúc đang xem, tiến độ vẫn được lưu
+  // liên tục 5 giây/lần — nếu cứ tính lại theo bản mới nhất thì trình phát sẽ bị tua đi tua lại.
+  // Tiến độ chưa tải xong (mở thẳng trang phát lúc app vừa bật) thì chờ — trình phát vẫn phát
+  // ngay từ đầu, tải xong mới tua tới (xem prop startSeconds của 2 trình phát).
+  // ===================================================================================
+  // Tính ngay trong lúc vẽ (không đợi 1 nhịp effect) để trình phát nhận được vị trí đúng ngay
+  // lần khởi tạo đầu tiên; ghi vào ref để giữ nguyên cho tới khi đổi sang video khác.
+  const resumeRef = useRef<{ key: string; seconds: number } | null>(null);
+  // Chưa biết bé nào đang xem (hồ sơ bé còn đang tải) → chưa tính, vì tiến độ là của từng bé.
+  const resumeKey = sourceId && currentKey && activeProfile?.id ? `${activeProfile.id}|${sourceId}|${currentKey}` : null;
+  const progressReady = !progressLoading && !!activeProfile?.id && progressProfileId === activeProfile.id;
+  if (resumeKey && progressReady && resumeRef.current?.key !== resumeKey) {
+    const row = progressRows.find((r) => r.source_id === sourceId && r.video_ref === currentKey);
+    const position = row?.position_seconds ?? 0;
+    const percent = row?.progress_percent ?? 0;
+    const seconds =
+      position >= RESUME_MIN_SECONDS && percent < RESUME_MAX_PERCENT ? Math.max(0, position - RESUME_REWIND_SECONDS) : 0;
+    resumeRef.current = { key: resumeKey, seconds };
+  }
+  /** Số giây trình phát nên mở tại (0 = từ đầu). undefined = CHƯA biết (tiến độ chưa tải xong). */
+  const startSeconds = resumeKey && resumeRef.current?.key === resumeKey ? resumeRef.current.seconds : sourceId && currentKey ? undefined : 0;
   let nextVideo = currentIndex >= 0 ? playlistVideos[currentIndex + 1] ?? null : null;
   let prevVideo = currentIndex > 0 ? playlistVideos[currentIndex - 1] : null;
 
@@ -495,6 +535,7 @@ export function usePlayerEngine({
 
   return {
     kind,
+    startSeconds,
     ytVideoId,
     directUrl,
     title,

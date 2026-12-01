@@ -12,6 +12,46 @@ function getApiKey(): string | null {
   return key && key.length > 0 ? key : null;
 }
 
+/**
+ * ytGet — MỌI lượt hỏi YouTube Data API trong app đều đi qua đây.
+ *
+ * Từ v1.3.0: hỏi qua "trạm trung chuyển" của chính app trước (/api/yt — xem api/yt.js). Trạm
+ * này dùng chung bộ nhớ đệm của Vercel cho CẢ NHÀ: TV hỏi danh sách 1 playlist xong thì iPad/
+ * điện thoại hỏi lại trong 15 phút được trả ngay từ bộ nhớ đệm (gần như tức thì), KHÔNG tốn thêm
+ * lượt nào trong hạn mức 10.000 lượt/ngày của YouTube. Trạm lỗi/chưa có (vd chạy thử trên máy
+ * tính bằng `npm run dev` — không có /api) thì tự quay về hỏi thẳng YouTube như trước, không ai
+ * phải làm gì.
+ */
+async function ytGet(
+  endpoint: 'playlistItems' | 'videos' | 'playlists' | 'channels',
+  params: Record<string, string>
+): Promise<{ ok: boolean; data: any; errorText?: string }> {
+  const query = new URLSearchParams(params).toString();
+  try {
+    const res = await fetch(`/api/yt?endpoint=${endpoint}&${query}`);
+    const type = res.headers.get('content-type') ?? '';
+    if (res.ok && type.indexOf('application/json') >= 0) return { ok: true, data: await res.json() };
+    // 4xx do chính YouTube trả về (playlist không tồn tại...) → trả luôn, hỏi thẳng cũng vậy thôi.
+    if (res.status >= 400 && res.status < 500 && res.status !== 404 && type.indexOf('application/json') >= 0) {
+      return { ok: false, data: null, errorText: await res.text() };
+    }
+  } catch {
+    /* trạm trung chuyển không với tới được — hỏi thẳng YouTube bên dưới */
+  }
+  const key = getApiKey();
+  if (!key) {
+    console.warn('[Ytube] Thiếu VITE_YOUTUBE_API_KEY — không thể hỏi YouTube.');
+    return { ok: false, data: null, errorText: 'missing key' };
+  }
+  try {
+    const res = await fetch(`${API_BASE}/${endpoint}?${query}&key=${key}`);
+    if (!res.ok) return { ok: false, data: null, errorText: await res.text() };
+    return { ok: true, data: await res.json() };
+  } catch (err) {
+    return { ok: false, data: null, errorText: String(err) };
+  }
+}
+
 export interface YtPlaylistItem {
   videoId: string;
   title: string;
@@ -53,18 +93,17 @@ function parseIsoDurationToSeconds(iso: string): number {
  * Nếu gọi lỗi thì cố ý GIỮ NGUYÊN cả danh sách (thà lọt vài Short còn hơn tự dưng mất
  * sạch nội dung của bé vì mạng chập chờn).
  */
-async function filterOutShorts(videoIds: string[], key: string): Promise<Set<string>> {
+async function filterOutShorts(videoIds: string[]): Promise<Set<string>> {
   const keep = new Set<string>(videoIds);
   for (let i = 0; i < videoIds.length; i += 50) {
     const batch = videoIds.slice(i, i + 50);
     try {
-      const url = `${API_BASE}/videos?part=contentDetails&id=${batch.join(',')}&key=${key}`;
-      const res = await fetch(url);
+      const res = await ytGet('videos', { part: 'contentDetails', id: batch.join(',') });
       if (!res.ok) {
-        console.error('[Ytube] Lỗi gọi YouTube API (videos.contentDetails):', await res.text());
+        console.error('[Ytube] Lỗi gọi YouTube API (videos.contentDetails):', res.errorText);
         continue;
       }
-      const data = await res.json();
+      const data = res.data;
       for (const item of data.items ?? []) {
         const seconds = parseIsoDurationToSeconds(item.contentDetails?.duration);
         if (seconds > 0 && seconds <= SHORT_MAX_SECONDS) keep.delete(item.id);
@@ -115,20 +154,12 @@ export function fetchPlaylistItems(playlistId: string): Promise<YtPlaylistItem[]
 }
 
 async function fetchPlaylistItemsFromApi(playlistId: string): Promise<YtPlaylistItem[]> {
-  const key = getApiKey();
-  if (!key) {
-    console.warn('[Ytube] Thiếu VITE_YOUTUBE_API_KEY — không thể tải danh sách video thật.');
-    return [];
-  }
-  const url = `${API_BASE}/playlistItems?part=snippet&maxResults=50&playlistId=${encodeURIComponent(
-    playlistId
-  )}&key=${key}`;
-  const res = await fetch(url);
+  const res = await ytGet('playlistItems', { part: 'snippet', maxResults: '50', playlistId });
   if (!res.ok) {
-    console.error('[Ytube] Lỗi gọi YouTube API (playlistItems):', await res.text());
+    console.error('[Ytube] Lỗi gọi YouTube API (playlistItems):', res.errorText);
     return [];
   }
-  const data = await res.json();
+  const data = res.data;
   // GHI CHÚ: bản trước có thử thêm "part=status" để hỏi thẳng cờ riêng tư/công khai của
   // từng video (đáng tin cậy hơn đoán qua tiêu đề) — nhưng phần "status" cần quyền cao hơn
   // 1 API key thường (phải chính chủ kênh mới xin được), nên khi gọi cho kênh/playlist BẤT
@@ -153,10 +184,7 @@ async function fetchPlaylistItemsFromApi(playlistId: string): Promise<YtPlaylist
     );
 
   if (items.length === 0) return items;
-  const keep = await filterOutShorts(
-    items.map((it) => it.videoId),
-    key
-  );
+  const keep = await filterOutShorts(items.map((it) => it.videoId));
   const kept = items.filter((it) => keep.has(it.videoId));
   const removed = items.length - kept.length;
   if (removed > 0) console.info(`[Ytube] Đã lọc bỏ ${removed} video ngắn (Shorts) khỏi playlist.`);
@@ -165,14 +193,9 @@ async function fetchPlaylistItemsFromApi(playlistId: string): Promise<YtPlaylist
 
 /** Lấy thông tin cơ bản 1 playlist (tiêu đề, ảnh, số video). */
 export async function fetchPlaylistInfo(playlistId: string): Promise<YtPlaylistInfo | null> {
-  const key = getApiKey();
-  if (!key) return null;
-  const url = `${API_BASE}/playlists?part=snippet,contentDetails&id=${encodeURIComponent(
-    playlistId
-  )}&key=${key}`;
-  const res = await fetch(url);
+  const res = await ytGet('playlists', { part: 'snippet,contentDetails', id: playlistId });
   if (!res.ok) return null;
-  const data = await res.json();
+  const data = res.data;
   const item = data.items?.[0];
   if (!item) return null;
   return {
@@ -187,12 +210,9 @@ export async function fetchPlaylistInfo(playlistId: string): Promise<YtPlaylistI
 export async function fetchChannelInfo(
   channelId: string
 ): Promise<{ title: string; thumbnail: string | null } | null> {
-  const key = getApiKey();
-  if (!key) return null;
-  const url = `${API_BASE}/channels?part=snippet&id=${encodeURIComponent(channelId)}&key=${key}`;
-  const res = await fetch(url);
+  const res = await ytGet('channels', { part: 'snippet', id: channelId });
   if (!res.ok) return null;
-  const data = await res.json();
+  const data = res.data;
   const item = data.items?.[0];
   if (!item) return null;
   return {
@@ -208,16 +228,13 @@ export async function fetchChannelInfo(
 export async function resolveChannelHandle(
   handle: string
 ): Promise<{ channelId: string; title: string; thumbnail: string | null } | null> {
-  const key = getApiKey();
-  if (!key) return null;
   const cleanHandle = handle.startsWith('@') ? handle : `@${handle}`;
-  const url = `${API_BASE}/channels?part=snippet&forHandle=${encodeURIComponent(cleanHandle)}&key=${key}`;
-  const res = await fetch(url);
+  const res = await ytGet('channels', { part: 'snippet', forHandle: cleanHandle });
   if (!res.ok) {
-    console.error('[Ytube] Lỗi gọi YouTube API (forHandle):', await res.text());
+    console.error('[Ytube] Lỗi gọi YouTube API (forHandle):', res.errorText);
     return null;
   }
-  const data = await res.json();
+  const data = res.data;
   const item = data.items?.[0];
   if (!item) return null;
   return {
@@ -236,15 +253,12 @@ export async function resolveChannelHandle(
  * gộp hết về đúng 1 danh sách video như hàm này từng dùng cho. Giữ lại phòng cần dùng lại.
  */
 export async function fetchChannelUploadsPlaylistId(channelId: string): Promise<string | null> {
-  const key = getApiKey();
-  if (!key) return null;
-  const url = `${API_BASE}/channels?part=contentDetails&id=${encodeURIComponent(channelId)}&key=${key}`;
-  const res = await fetch(url);
+  const res = await ytGet('channels', { part: 'contentDetails', id: channelId });
   if (!res.ok) {
-    console.error('[Ytube] Lỗi gọi YouTube API (channels.contentDetails):', await res.text());
+    console.error('[Ytube] Lỗi gọi YouTube API (channels.contentDetails):', res.errorText);
     return null;
   }
-  const data = await res.json();
+  const data = res.data;
   const item = data.items?.[0];
   return item?.contentDetails?.relatedPlaylists?.uploads ?? null;
 }
@@ -270,14 +284,9 @@ export async function fetchChannelUploadsPlaylistId(channelId: string): Promise<
  *     fetchPlaylistItems phía trên).
  */
 export async function fetchChannelPlaylists(channelId: string): Promise<YtPlaylistInfo[]> {
-  const key = getApiKey();
-  if (!key) return [];
-  const url = `${API_BASE}/playlists?part=snippet,contentDetails&maxResults=50&channelId=${encodeURIComponent(
-    channelId
-  )}&key=${key}`;
-  const res = await fetch(url);
+  const res = await ytGet('playlists', { part: 'snippet,contentDetails', maxResults: '50', channelId });
   if (!res.ok) return [];
-  const data = await res.json();
+  const data = res.data;
   return (data.items ?? [])
     .map((item: any) => ({
       playlistId: item.id,
@@ -322,21 +331,15 @@ export async function fetchVideosInfo(videoIds: string[]): Promise<Record<string
     if (videoInfoCache.has(id)) result[id] = videoInfoCache.get(id) ?? null;
     else missing.push(id);
   }
-  const key = getApiKey();
-  if (!key) {
-    for (const id of missing) result[id] = null;
-    return result;
-  }
   for (let i = 0; i < missing.length; i += 50) {
     const batch = missing.slice(i, i + 50);
     try {
-      const url = `${API_BASE}/videos?part=snippet&id=${batch.map(encodeURIComponent).join(',')}&key=${key}`;
-      const res = await fetch(url);
+      const res = await ytGet('videos', { part: 'snippet', id: batch.join(',') });
       if (!res.ok) {
         for (const id of batch) result[id] = null;
         continue;
       }
-      const data = await res.json();
+      const data = res.data;
       const found = new Map<string, YtVideoInfo>();
       for (const item of data.items ?? []) {
         found.set(item.id, {
@@ -360,12 +363,9 @@ export async function fetchVideosInfo(videoIds: string[]): Promise<Record<string
 export async function fetchVideoInfo(
   videoId: string
 ): Promise<{ title: string; thumbnail: string | null } | null> {
-  const key = getApiKey();
-  if (!key) return null;
-  const url = `${API_BASE}/videos?part=snippet&id=${encodeURIComponent(videoId)}&key=${key}`;
-  const res = await fetch(url);
+  const res = await ytGet('videos', { part: 'snippet', id: videoId });
   if (!res.ok) return null;
-  const data = await res.json();
+  const data = res.data;
   const item = data.items?.[0];
   if (!item) return null;
   return {

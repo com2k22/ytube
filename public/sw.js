@@ -3,11 +3,15 @@
   Đây là mảnh bắt buộc để điện thoại nhận được thông báo đẩy — không có file này thì
   iPhone/Android không bao giờ hiện thông báo, dù đã cấp quyền.
 
-  ⚠️ CỐ Ý KHÔNG LƯU ĐỆM (cache) TRANG/APP.
-  Service worker thường được dùng để lưu đệm trang cho chạy offline. Ở đây TUYỆT ĐỐI
-  không làm vậy với TRANG/MÃ NGUỒN APP (HTML/JS/CSS), vì nó sinh ra đúng cái bẫy khó chịu
-  nhất: deploy bản mới lên Vercel xong, mở app ra vẫn thấy bản CŨ, phải xoá dữ liệu trình
-  duyệt mới hết. App này luôn cần bản mới nhất (nhất là bản chạy trên TV).
+  LƯU SẴN GIAO DIỆN APP (từ v1.3.0) — mà KHÔNG rơi vào bẫy "deploy bản mới vẫn thấy bản cũ":
+  • Trang (index.html): LUÔN hỏi mạng trước để lấy bản mới nhất. Chỉ khi mạng không trả lời
+    trong SHELL_TIMEOUT_MS (Wi-Fi chập chờn, mất mạng) mới dùng bản đã lưu lần trước — app vẫn
+    mở lên được (nghe lại bài đã tải xuống, xem lại nội dung đã nhớ), thay vì màn hình trắng.
+    Mạng bình thường thì không khác gì không có phần này: luôn là bản mới nhất.
+  • File code/giao diện trong /assets/: tên file có mã riêng theo TỪNG bản deploy (vd
+    index-CwqXNJaw.js) — bản mới luôn có tên mới, nên giữ lâu dài là an toàn tuyệt đối. Lưu
+    vào bộ nhớ riêng của app (bền hơn bộ nhớ đệm thường của trình duyệt, nhất là trên TV bộ
+    nhớ ít hay bị dọn) → lần mở sau không phải tải lại.
 
   NGOẠI LỆ DUY NHẤT (thêm cho tính năng "Tải xuống nghe offline" — xem
   src/lib/offlineCache.ts + src/lib/directProxy.ts): phục vụ lại đúng bytes ĐÃ ĐƯỢC APP CHỦ
@@ -30,6 +34,62 @@ const OFFLINE_CACHE_NAME = 'ytube-offline-v1';
 // khác qua /api/proxy-download). Mọi request KHÁC (trang, Supabase, YouTube iframe, thông
 // báo đẩy...) bỏ qua hoàn toàn ở dưới, để trình duyệt tự xử lý như không có SW nào can thiệp.
 const OFFLINE_URL_PREFIXES = ['/api/gdrive-file', '/api/proxy-download'];
+
+/** Bộ nhớ giao diện app (trang + file /assets/). Đổi tên (v2, v3...) nếu cần xoá sạch bản cũ. */
+const SHELL_CACHE_NAME = 'ytube-shell-v1';
+/** Chờ mạng trả trang tối đa bấy lâu rồi mới dùng bản đã lưu. */
+const SHELL_TIMEOUT_MS = 3500;
+/** Giữ tối đa bấy nhiêu file /assets/ — quá thì xoá bớt file cũ nhất (của các bản deploy cũ). */
+const MAX_ASSET_ENTRIES = 80;
+
+function sameOriginPath(url) {
+  try {
+    const u = new URL(url);
+    return u.origin === self.location.origin ? u.pathname : null;
+  } catch {
+    return null;
+  }
+}
+
+async function trimAssets(cache) {
+  const keys = await cache.keys();
+  const assets = keys.filter((k) => (sameOriginPath(k.url) || '').indexOf('/assets/') === 0);
+  for (let i = 0; i < assets.length - MAX_ASSET_ENTRIES; i += 1) await cache.delete(assets[i]);
+}
+
+/** Trang: mạng trước (bản mới nhất), quá giờ/mất mạng mới dùng bản đã lưu. */
+async function handleNavigation(req) {
+  const cache = await caches.open(SHELL_CACHE_NAME);
+  const network = fetch(req).then((res) => {
+    if (res && res.ok && (res.headers.get('content-type') || '').indexOf('text/html') >= 0) {
+      cache.put('/', res.clone()).catch(() => {});
+    }
+    return res;
+  });
+  network.catch(() => {}); // lỗi mạng được xử lý bên dưới — tránh báo "lỗi chưa ai bắt"
+  const timeout = new Promise((resolve) => setTimeout(() => resolve(null), SHELL_TIMEOUT_MS));
+  try {
+    const first = await Promise.race([network, timeout]);
+    if (first) return first;
+  } catch {
+    /* mất mạng hẳn — dùng bản đã lưu bên dưới */
+  }
+  const cached = await cache.match('/');
+  if (cached) return cached;
+  return network; // chưa từng lưu bản nào → đành chờ mạng như bình thường
+}
+
+/** File /assets/ (tên có mã riêng theo bản deploy): có sẵn thì dùng luôn, chưa có thì tải + lưu. */
+async function handleAsset(req) {
+  const cache = await caches.open(SHELL_CACHE_NAME);
+  const cached = await cache.match(req);
+  if (cached) return cached;
+  const res = await fetch(req);
+  if (res && res.ok) {
+    cache.put(req, res.clone()).then(() => trimAssets(cache)).catch(() => {});
+  }
+  return res;
+}
 
 function isOfflineMediaRequest(url) {
   try {
@@ -62,6 +122,19 @@ async function servePartial(cachedResponse, rangeHeader) {
 
 self.addEventListener('fetch', (event) => {
   const req = event.request;
+  if (req.method === 'GET') {
+    const path = sameOriginPath(req.url);
+    if (path !== null && path.indexOf('/api/') !== 0) {
+      if (req.mode === 'navigate') {
+        event.respondWith(handleNavigation(req));
+        return;
+      }
+      if (path.indexOf('/assets/') === 0) {
+        event.respondWith(handleAsset(req));
+        return;
+      }
+    }
+  }
   // Không phải GET, hoặc không phải 1 trong 2 đường dẫn media offline → KHÔNG can thiệp gì cả
   // (không gọi respondWith), trình duyệt tự xử lý y hệt như không có Service Worker này.
   if (req.method !== 'GET' || !isOfflineMediaRequest(req.url)) return;
@@ -85,7 +158,18 @@ self.addEventListener('fetch', (event) => {
 
 // Kích hoạt bản service worker mới ngay, không chờ tab cũ đóng hết.
 self.addEventListener('install', () => self.skipWaiting());
-self.addEventListener('activate', (event) => event.waitUntil(self.clients.claim()));
+self.addEventListener('activate', (event) =>
+  event.waitUntil(
+    (async () => {
+      // Xoá bộ nhớ giao diện của các đời cũ (đổi SHELL_CACHE_NAME) — KHÔNG đụng bộ nhớ "Tải xuống".
+      const names = await caches.keys();
+      await Promise.all(
+        names.filter((n) => n.indexOf('ytube-shell-') === 0 && n !== SHELL_CACHE_NAME).map((n) => caches.delete(n))
+      );
+      await self.clients.claim();
+    })()
+  )
+);
 
 self.addEventListener('push', (event) => {
   let data = {};

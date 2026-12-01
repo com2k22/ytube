@@ -52,10 +52,25 @@ interface Options {
   onSelectPlaylistItem?: (index: number) => void;
 }
 
-/** Chờ bao lâu thì coi là ĐANG GIỮ phím (dưới mức này là tua nhẹ 1 nấc). */
+/** Chờ bao lâu thì coi là ĐANG GIỮ phím (dưới mức này là bấm nhả = tua 1 nấc TAP_SEEK_SECONDS). */
 const HOLD_MS = 450;
 /** Nhịp tua khi đang giữ phím. */
 const SEEK_TICK_MS = 220;
+/** Bấm nhả Trái/Phải 1 lần = tua lùi/tới bấy nhiêu giây (giống app YouTube trên TV). */
+const TAP_SEEK_SECONDS = 10;
+/** Bấm nhả liên tiếp nhiều lần → cộng dồn; ngừng bấm bấy lâu mới thật sự tua tới (đỡ tải lại
+    video nhiều lần khi bé bấm dồn dập 5-6 cái). */
+const TAP_COMMIT_MS = 650;
+/** Tua xong, thanh thời gian còn hiện thêm bấy lâu rồi tự ẩn. */
+const SEEK_HIDE_MS = 1600;
+
+/** Trạng thái thanh tua (SeekOverlay): đang tua tới giây `target` của video dài `duration` giây.
+    `committed` = đã chốt (video đang tải tại mốc mới) — chỉ còn hiện thêm chút rồi ẩn. */
+export interface SeekState {
+  target: number;
+  duration: number;
+  committed: boolean;
+}
 /** Icon Play/Pause to giữa màn hình hiện bao lâu rồi tự ẩn (mili giây). */
 const CENTER_ICON_MS = 700;
 
@@ -74,11 +89,14 @@ const CENTER_ICON_MS = 700;
  *                         2) bấm Xuống thêm 1 lần nữa → hiện ĐẦY ĐỦ, dạng LƯỚI 3 video/hàng,
  *                            di chuyển chọn bằng Lên/Xuống/Trái/Phải, bấm OK để xem video đó.
  *                       Không có playlist → nhường phím Xuống cho trang như trước.
- *   • Trái/Phải GIỮ  → tua lùi / tua tới, giữ càng lâu tua càng nhanh (chỉ khi KHÔNG đang ở
- *                       giai đoạn 2 — lúc đó Trái/Phải dùng để dò ngang trong lưới).
+ *   • Trái/Phải BẤM  → tua lùi / tới 10 giây (bấm dồn nhiều cái thì cộng dồn) — v1.3.0.
+ *   • Trái/Phải GIỮ  → tua liên tục, giữ càng lâu tua càng nhanh; thả phím mới thật sự tải
+ *                       video tại mốc mới. Cả 2 cách đều hiện THANH TUA kiểu app YouTube trên TV
+ *                       (thanh thời gian + ảnh xem trước + mốc giờ — xem SeekOverlay.tsx).
+ *                       Chỉ khi KHÔNG đang ở giai đoạn 2 — lúc đó Trái/Phải dò ngang trong lưới.
  *
- * ĐÃ BỎ "bấm nhả Trái/Phải để chuyển video trước/sau": muốn chuyển video thì bắt buộc phải
- * qua nút "⏮/⏭" trong bảng điều khiển (Lên) hoặc chọn thẳng trong lưới playlist (Xuống x2).
+ * Muốn chuyển video thì qua nút "⏮/⏭" trong bảng điều khiển (Lên) hoặc chọn thẳng trong lưới
+ * playlist (Xuống x2).
  *
  * Vì sao nghe phím ở "pha bắt" (capture): bộ điều hướng chung của app (useTvNavigation)
  * cũng nghe phím trên cùng 1 chỗ và được gắn TRƯỚC. Nghe ở pha bắt giúp trình phát được
@@ -99,8 +117,13 @@ export function useTvPlayerControls({
       2 = lưới đầy đủ (giai đoạn 2, chọn được từng video bằng Lên/Xuống/Trái/Phải). */
   const [playlistStage, setPlaylistStage] = useState<0 | 1 | 2>(0);
   const [playlistIndex, setPlaylistIndex] = useState(0);
-  /** Nhãn hiện lên giữa màn hình khi đang tua, vd "⏩ 3:20". null = không hiện. */
-  const [seekLabel, setSeekLabel] = useState<string | null>(null);
+  /** Thanh tua kiểu YouTube TV (thanh thời gian + ảnh xem trước + mốc giờ) — null = ẩn. */
+  const [seek, setSeek] = useState<SeekState | null>(null);
+  /** Lúc bấm OK tạm dừng: hiện thanh thời gian ở vị trí đang dừng (giống YouTube TV) — null = ẩn. */
+  const [pauseInfo, setPauseInfo] = useState<{ current: number; duration: number } | null>(null);
+  /** Lượt bấm nhả đang chờ chốt (xem TAP_COMMIT_MS) + hẹn giờ ẩn thanh tua. */
+  const tapRef = useRef<{ target: number; timer: ReturnType<typeof setTimeout> | null } | null>(null);
+  const seekHideTimerRef = useRef<ReturnType<typeof setTimeout>>();
   /** Icon ▶/⏸ to giữa màn hình, chớp lên rồi tự ẩn mỗi khi tạm dừng/phát tiếp bằng OK —
       xem CENTER_ICON_MS. null = không hiện. */
   const [centerIcon, setCenterIcon] = useState<'play' | 'pause' | null>(null);
@@ -168,13 +191,22 @@ export function useTvPlayerControls({
       e.stopPropagation();
     };
 
-    /** "125" giây → "2:05" — hiện mốc đang tua tới cho dễ hình dung. */
-    const formatClock = (totalSeconds: number) => {
-      const s = Math.max(0, Math.floor(totalSeconds));
-      const mm = Math.floor(s / 60);
-      const ss = s % 60;
-      return `${mm}:${String(ss).padStart(2, '0')}`;
+    const clampTo = (seconds: number, duration: number) => Math.max(0, Math.min(duration > 0 ? duration - 1 : Infinity, seconds));
+
+    /** Chốt mốc đã tua tới: lúc này mới thật sự bảo trình phát tải video tại mốc đó (1 lần duy
+        nhất), rồi để thanh tua hiện thêm chút cho bé thấy đã tới đâu, sau đó tự ẩn. */
+    const commitSeek = (target: number) => {
+      const { adapter: ad } = stateRef.current;
+      ad.seekTo(target, true);
+      const duration = ad.getDuration();
+      setSeek({ target, duration, committed: true });
+      clearTimeout(seekHideTimerRef.current);
+      seekHideTimerRef.current = setTimeout(() => setSeek(null), SEEK_HIDE_MS);
     };
+
+    /** Mốc đang tua dở (bé vừa bấm nhả mấy cái chưa chốt) — tua tiếp phải tính từ đây, không
+        phải từ vị trí đang phát. */
+    const pendingBase = (ad: PlayerAdapter) => tapRef.current?.target ?? ad.getCurrentTime();
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (!inCharge()) return;
@@ -233,6 +265,7 @@ export function useTvPlayerControls({
           take(e);
           ad.play();
           flashCenterIcon('play');
+          setPauseInfo(null);
           setPlaylistStage(0);
         }
         return;
@@ -295,9 +328,11 @@ export function useTvPlayerControls({
           if (ad.isPaused()) {
             ad.play();
             flashCenterIcon('play');
+            setPauseInfo(null);
           } else {
             ad.pause();
             flashCenterIcon('pause');
+            setPauseInfo({ current: ad.getCurrentTime(), duration: ad.getDuration() });
             if (plCount > 0) setPlaylistStage(1);
           }
           break;
@@ -340,20 +375,25 @@ export function useTvPlayerControls({
             ticks: 0,
           };
           hold.timer = setTimeout(() => {
-            // Giữ đủ lâu → chuyển sang chế độ TUA. Bấm nhả nhanh (không giữ đủ lâu) giờ
-            // KHÔNG còn tác dụng gì nữa — trước đây bấm nhả là chuyển video trước/sau, nay
-            // việc đó chỉ làm được qua nút trong bảng điều khiển hoặc lưới playlist.
+            // Giữ đủ lâu → chuyển sang chế độ TUA LIÊN TỤC. Trong lúc giữ CHỈ dịch mốc trên thanh
+            // tua + ảnh xem trước (giống YouTube TV) — KHÔNG bắt trình phát tải lại video ở mỗi
+            // nhịp như trước (vừa giật vừa tốn mạng); thả phím mới tải đúng 1 lần tại mốc cuối.
             hold.seeking = true;
-            hold.target = ad.getCurrentTime();
+            hold.target = pendingBase(ad);
+            if (tapRef.current?.timer) clearTimeout(tapRef.current.timer);
+            tapRef.current = null;
+            clearTimeout(seekHideTimerRef.current);
+            setPauseInfo(null);
             hold.interval = setInterval(() => {
               hold.ticks += 1;
-              // Giữ càng lâu, mỗi nhịp tua càng xa: 5 → 15 → 30 giây.
-              const step = hold.ticks > 12 ? 30 : hold.ticks > 5 ? 15 : 5;
               const duration = ad.getDuration();
-              hold.target = Math.max(0, Math.min(duration || Infinity, hold.target + dir * step));
-              ad.seekTo(hold.target, false);
-              // Hiện mốc thời gian đang tua tới cho dễ hình dung.
-              setSeekLabel(`${dir > 0 ? '⏩' : '⏪'} ${formatClock(hold.target)}`);
+              // Giữ càng lâu, mỗi nhịp tua càng xa: 5 → 15 → 30 giây (video dài thì tính theo %
+              // độ dài để không phải giữ quá lâu: 0.5% → 1% → 2% mỗi nhịp).
+              const fixed = hold.ticks > 12 ? 30 : hold.ticks > 5 ? 15 : 5;
+              const pct = hold.ticks > 12 ? 0.02 : hold.ticks > 5 ? 0.01 : 0.005;
+              const step = Math.max(fixed, duration > 0 ? duration * pct : 0);
+              hold.target = clampTo(hold.target + dir * step, duration);
+              setSeek({ target: hold.target, duration, committed: false });
             }, SEEK_TICK_MS);
           }, HOLD_MS);
           holdRef.current = hold;
@@ -374,11 +414,24 @@ export function useTvPlayerControls({
 
       if (wasSeeking) {
         // Thả phím → chốt mốc đã tua tới (lúc này mới thật sự tải video tại mốc đó).
-        ad.seekTo(target, true);
-        setSeekLabel(null);
+        commitSeek(target);
+        return;
       }
-      // Bấm nhả nhanh (chưa kịp giữ đủ lâu để tua): cố ý không làm gì — đã bỏ hẳn việc
-      // chuyển video trước/sau bằng Trái/Phải (xem ghi chú ở đầu file).
+      // Bấm nhả nhanh (chưa đủ lâu để thành "giữ") → tua đúng 1 nấc 10 giây, giống YouTube TV.
+      // Bấm dồn nhiều cái thì cộng dồn, ngừng bấm một chút mới chốt (xem TAP_COMMIT_MS).
+      const dir = h.dir;
+      const duration = ad.getDuration();
+      const next = clampTo(pendingBase(ad) + dir * TAP_SEEK_SECONDS, duration);
+      if (tapRef.current?.timer) clearTimeout(tapRef.current.timer);
+      clearTimeout(seekHideTimerRef.current);
+      setPauseInfo(null);
+      setSeek({ target: next, duration, committed: false });
+      const pending: { target: number; timer: ReturnType<typeof setTimeout> | null } = { target: next, timer: null };
+      pending.timer = setTimeout(() => {
+        if (tapRef.current === pending) tapRef.current = null;
+        commitSeek(pending.target);
+      }, TAP_COMMIT_MS);
+      tapRef.current = pending;
     };
 
     document.addEventListener('keydown', onKeyDown, true);
@@ -395,6 +448,9 @@ export function useTvPlayerControls({
     () => () => {
       clearHold();
       clearTimeout(centerIconTimerRef.current);
+      clearTimeout(seekHideTimerRef.current);
+      if (tapRef.current?.timer) clearTimeout(tapRef.current.timer);
+      tapRef.current = null;
     },
     [clearHold]
   );
@@ -404,7 +460,8 @@ export function useTvPlayerControls({
     setPanelOpen,
     panelIndex,
     setPanelIndex,
-    seekLabel,
+    seek,
+    pauseInfo,
     playlistStage,
     setPlaylistStage,
     playlistIndex,

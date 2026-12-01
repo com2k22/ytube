@@ -103,6 +103,7 @@ function MobilePlayerHostActive({ nowPlaying }: { nowPlaying: PlayerEngineParams
   });
   const {
     kind,
+    startSeconds,
     ytVideoId,
     directUrl,
     title,
@@ -567,6 +568,7 @@ function MobilePlayerHostActive({ nowPlaying }: { nowPlaying: PlayerEngineParams
             hasPrev={!!prevVideo}
             hasNext={!!nextVideo}
             onAdapterReady={setAdapter}
+            startSeconds={startSeconds}
           />
         )}
         {kind === 'direct' && directUrl && (
@@ -584,6 +586,7 @@ function MobilePlayerHostActive({ nowPlaying }: { nowPlaying: PlayerEngineParams
             onAdapterReady={setAdapter}
             artworkUrl={artUrl}
             onHasVideoChange={setHasVideo}
+            startSeconds={startSeconds}
           />
         )}
         {audioMode && (

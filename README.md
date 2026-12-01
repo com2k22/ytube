@@ -3,8 +3,53 @@
 Đây là code thật của ứng dụng đã được bạn duyệt qua các bản demo. Tài liệu này viết cho
 người **không phải lập trình viên**, làm theo từng bước là chạy được.
 
-**Phiên bản hiện tại: v1.2.0** — xem mục "Có gì mới ở v1.2.0" ngay dưới đây, và mục
+**Phiên bản hiện tại: v1.3.0** — xem mục "Có gì mới ở v1.3.0" ngay dưới đây, và mục
 **7. Lịch sử phiên bản** ở cuối tài liệu cho các bản trước.
+
+## Có gì mới ở v1.3.0 — xem tiếp đúng chỗ, tua kiểu YouTube TV
+
+⚠️ Cần chạy thêm 1 file SQL: `supabase/023_client_errors_and_cleanup.sql` (SQL Editor của
+Supabase → New query → dán toàn bộ → Run). Chưa chạy thì app vẫn chạy bình thường, chỉ thiếu
+mục "Sự cố gần đây" và việc tự dọn dữ liệu cũ.
+
+**Xem tiếp đúng chỗ đang xem dở**
+- Mở lại 1 video/truyện đang xem dở (từ "Tiếp tục xem", danh sách playlist, hay tự chuyển tập)
+  là phát tiếp đúng chỗ đó (lùi lại 3 giây cho bé nhớ mạch), góc màn hình hiện "▶ Xem tiếp từ
+  3:20" vài giây. Áp dụng cho cả YouTube lẫn Google Drive/Dropbox, trên TV, iPad, máy tính và
+  điện thoại. Video mới xem chưa tới 15 giây, hoặc đã xem gần hết (từ 95%), thì phát từ đầu.
+- Dùng tham số "bắt đầu tại" có sẵn của YouTube (không phải tua sau khi đã tải như bản cũ từng
+  làm) nên mở video xem dở nhanh y như mở từ đầu, không còn treo/chậm trên TV.
+
+**Tua trên TV kiểu app YouTube TV**
+- Bấm ◀/▶ trên điều khiển (lúc xem toàn màn hình) = lùi/tới 10 giây, bấm dồn thì cộng dồn.
+  Giữ ◀/▶ = tua liên tục, giữ càng lâu tua càng nhanh.
+- Khi tua: hiện thanh thời gian ở đáy, chấm đỏ ở đúng mốc đang tua tới, phía trên là **ảnh xem
+  trước** của đoạn video ở mốc đó + giờ to rõ. Trong lúc giữ phím video không bị giật tới giật
+  lui — thả phím mới tải video tại mốc mới (1 lần duy nhất).
+- Ảnh xem trước: video YouTube dùng "bảng ảnh tua" của chính YouTube (qua `/api/yt-storyboard`
+  — không phải API chính thức, YouTube đổi thì tự dùng 3 ảnh chụp sẵn ở 1/4, 1/2, 3/4 video);
+  video Google Drive/Dropbox thì app tự lấy khung hình thật ở mốc đó.
+- Bấm OK tạm dừng cũng hiện thanh thời gian để bé thấy đang ở đâu.
+- Video Google Drive/Dropbox độ phân giải thấp giờ lấp đầy khung (trước đây hiện nhỏ ở góc).
+
+**Nhanh hơn, ít tốn lượt YouTube hơn**
+- Mọi lượt hỏi YouTube (danh sách playlist, tên/ảnh video...) đi qua trạm `/api/yt` có bộ nhớ
+  đệm CHUNG cho cả nhà 15 phút: TV mở 1 playlist rồi thì iPad/điện thoại mở lại gần như tức thì,
+  không tốn thêm lượt nào trong hạn mức 10.000 lượt/ngày. Trạm lỗi thì app tự hỏi thẳng như cũ.
+  (Tuỳ chọn: thêm biến `YOUTUBE_API_KEY` trên Vercel nếu muốn dùng key riêng cho máy chủ; không
+  có thì dùng lại `VITE_YOUTUBE_API_KEY`.)
+- App lưu sẵn giao diện trên mọi thiết bị (kể cả TV): lần mở sau không phải tải lại code, Wi-Fi
+  chập chờn vẫn mở được app. Mạng bình thường thì luôn là bản mới nhất — deploy xong mở app là
+  thấy bản mới, không phải xoá dữ liệu trình duyệt.
+
+**Bố mẹ biết khi thiết bị gặp sự cố**
+- Khu vực Bố mẹ → Tài khoản có thêm thẻ **"Sự cố gần đây"**: app tự mở lại vì lỗi, video YouTube
+  không phát được (bị xoá/riêng tư/chủ kênh tắt nhúng), link Drive hỏng... — kèm thiết bị nào,
+  bao nhiêu lần, lúc nào. Biết nội dung nào nên gỡ mà không phải chờ bé kêu.
+
+**Tự dọn dữ liệu cũ** (sau khi chạy file 023): mỗi đêm 3 giờ sáng máy chủ tự xoá phiên xem cũ
+hơn 90 ngày, lời xin thêm giờ cũ hơn 30 ngày, mã ghép đã hết hạn và nhật ký sự cố cũ hơn 30
+ngày — gói Supabase miễn phí không đầy dần theo thời gian.
 
 ## Có gì mới ở v1.2.0 — nhanh hơn, ổn định hơn
 
@@ -139,7 +184,8 @@ phát lại khi nội dung tải chậm gặp lỗi mạng, tự chuyển bài l
 
 1. Vào https://supabase.com, tạo project mới (chọn khu vực gần Việt Nam, ví dụ Singapore).
 2. **Cách nhanh (khuyên dùng):** vào **SQL Editor > New query**, dán toàn bộ nội dung file
-   `supabase/000_full_schema.sql`, bấm **Run** — xong, BỎ QUA bước 3 bên dưới. File này đã
+   `supabase/000_full_schema.sql`, bấm **Run**, rồi làm tương tự với
+   `supabase/023_client_errors_and_cleanup.sql` — xong, BỎ QUA bước 3 bên dưới. File 000 đã
    gồm sẵn mọi thay đổi của các file 001 → 022.
    **Cách cũ:** dán toàn bộ nội dung file `supabase/001_schema.sql`, bấm **Run**, rồi:
 3. (Chỉ khi dùng cách cũ) Làm tương tự, LẦN LƯỢT theo đúng số thứ tự, với TẤT CẢ các file còn lại trong thư mục

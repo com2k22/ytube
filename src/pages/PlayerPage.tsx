@@ -97,7 +97,7 @@ function PlayerPageDesktop() {
     onExit: () => navigate('/'),
   });
 
-  const { kind, ytVideoId, directUrl, title, handleProgress, handleEnded, goToVideo, prevVideo, nextVideo, nextVideos, drawerVideos, autoNextIn, setAutoNextIn } =
+  const { kind, startSeconds, ytVideoId, directUrl, title, handleProgress, handleEnded, goToVideo, prevVideo, nextVideo, nextVideos, drawerVideos, autoNextIn, setAutoNextIn } =
     engine;
 
   // Mở bất kỳ video nào — dù từ trong playlist, hay bấm trực tiếp 1 video đơn lẻ ở trang
@@ -123,6 +123,7 @@ function PlayerPageDesktop() {
           hasNext={!!nextVideo}
           playlistVideos={drawerVideos}
           onSelectVideo={goToVideo}
+          startSeconds={startSeconds}
         />
       )}
       {kind === 'direct' && directUrl && (
@@ -138,6 +139,7 @@ function PlayerPageDesktop() {
           hasNext={!!nextVideo}
           playlistVideos={drawerVideos}
           onSelectVideo={goToVideo}
+          startSeconds={startSeconds}
         />
       )}
       {!kind && <p style={{ opacity: 0.6 }}>Đang tải video...</p>}

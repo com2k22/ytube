@@ -4,6 +4,9 @@ import { useTvPlayerControls, type PanelAction, type MobilePlayerAdapter } from 
 import { PlayerControlBar } from './PlayerControlBar';
 import { PlayerPlaylistDrawer } from './PlayerPlaylistDrawer';
 import { WatchCountdownBadge } from './WatchCountdownBadge';
+import { SeekOverlay } from './SeekOverlay';
+import { formatClock } from '@/utils/formatClock';
+import { reportError } from '@/lib/errorReporter';
 import type { ResolvedVideo } from '@/types';
 
 declare global {
@@ -46,11 +49,13 @@ interface Props {
   videoId: string;
   title: string;
   /** Gọi định kỳ (mỗi ~5s) với % đã xem (0-100) VÀ số giây hiện tại — dùng để hiện % đã xem
-      trên thẻ video, và để tính vào thống kê giờ xem (Báo cáo tuần). Khối "Tiếp tục xem" ở
-      Trang chủ vẫn dựa vào % này để biết video nào đang xem dở — CHỈ KHÔNG còn dùng số giây
-      này để tua tới chỗ cũ nữa (xem chú thích ở PlayerPage.tsx: mọi video giờ luôn phát từ
-      đầu, kể cả bấm vào từ "Tiếp tục xem" — bỏ hẳn việc tua vì hay bị chậm/treo trên TV). */
+      trên thẻ video, tính giờ xem (Báo cáo tuần), và lưu chỗ đang xem dở (xem startSeconds). */
   onProgress?: (percent: number, seconds: number) => void;
+  /** XEM TIẾP ĐÚNG CHỖ (v1.3.0): mở video tại giây này (0 = từ đầu). undefined = chưa biết (tiến
+      độ xem chưa tải xong) — cứ phát từ đầu, biết rồi thì tua tới nếu bé chưa xem quá 20 giây.
+      Dùng tham số "bắt đầu tại" có sẵn của YouTube (không phải tua sau khi đã tải), nên mở video
+      xem dở cũng nhanh y như mở từ đầu — không còn lỗi chậm/treo trên TV như cách tua cũ. */
+  startSeconds?: number;
   /** Gọi khi video phát xong — dùng cho "xem xong phiên rồi tắt" / tự chuyển video kế tiếp. */
   onEnded?: () => void;
   /** true khi video được mở từ trong 1 playlist — tự vào chế độ TOÀN MÀN HÌNH CỦA TRÌNH
@@ -106,9 +111,22 @@ export function SafeYouTubePlayer({
   playlistVideos,
   onSelectVideo,
   onAdapterReady,
+  startSeconds,
 }: Props) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
+  /** Bản ref của startSeconds — các hàm của YouTube gắn 1 lần, phải đọc giá trị mới nhất. */
+  const startRef = useRef(startSeconds);
+  startRef.current = startSeconds;
+  const titleRef = useRef(title);
+  titleRef.current = title;
+  /** Video đang chờ "tua tới chỗ xem dở" vì lúc mở chưa biết vị trí (startSeconds undefined). */
+  const lateStartVideoRef = useRef<string | null>(null);
+  /** Chip "▶ Xem tiếp từ 3:20" — hiện vài giây lúc vừa mở lại video đang xem dở. */
+  const [resumeChip, setResumeChip] = useState<{ key: number; text: string } | null>(null);
+  const showResumeChip = (seconds: number) => {
+    if (seconds > 0) setResumeChip({ key: Date.now(), text: `▶ Xem tiếp từ ${formatClock(seconds)}` });
+  };
   const playerRef = useRef<any>(null);
   const intervalRef = useRef<ReturnType<typeof setInterval>>();
   const onProgressRef = useRef(onProgress);
@@ -202,10 +220,18 @@ export function SafeYouTubePlayer({
     if (!containerRef.current) return;
     readyRef.current = false;
     createdAtRef.current = Date.now();
+    const start = startRef.current;
+    if (start === undefined) lateStartVideoRef.current = initialVideoId;
+    else {
+      lateStartVideoRef.current = null;
+      showResumeChip(start);
+    }
     playerRef.current = new window.YT.Player(containerRef.current, {
       videoId: initialVideoId,
       host: 'https://www.youtube-nocookie.com',
       playerVars: {
+        // Mở thẳng tại chỗ đang xem dở (xem prop startSeconds).
+        ...(start && start > 0 ? { start: Math.floor(start) } : {}),
         rel: 0,
         modestbranding: 1,
         iv_load_policy: 3,
@@ -232,6 +258,7 @@ export function SafeYouTubePlayer({
         onReady: () => {
           readyRef.current = true;
           hideCaptions();
+          applyLateStart();
           const p = playerRef.current;
           const wanted = wantedVideoIdRef.current;
           if (wanted !== initialVideoId) {
@@ -259,6 +286,21 @@ export function SafeYouTubePlayer({
               if (duration > 0) onProgressRef.current?.(Math.min(100, (current / duration) * 100), current);
             }, 5000);
           }
+        },
+        // Video YouTube không phát được (bị xoá/chuyển riêng tư, chủ kênh tắt cho nhúng...) — ghi
+        // lại cho bố mẹ xem ở mục "Sự cố gần đây" để biết mà gỡ khỏi danh sách.
+        onError: (e: any) => {
+          const code = Number(e?.data);
+          const why =
+            code === 100
+              ? 'video đã bị xoá hoặc chuyển riêng tư'
+              : code === 101 || code === 150
+                ? 'chủ kênh không cho phát trong ứng dụng khác'
+                : code === 5
+                  ? 'trình phát trên thiết bị này không phát được video'
+                  : 'lỗi trình phát YouTube';
+          setLoading(false);
+          reportError('video', `YouTube không phát được: ${titleRef.current || wantedVideoIdRef.current}`, `${why} (mã ${code})\nvideoId: ${wantedVideoIdRef.current}`);
         },
         onStateChange: (e: any) => {
           const S = window.YT.PlayerState;
@@ -290,15 +332,41 @@ export function SafeYouTubePlayer({
   const playVideoInPlace = (id: string) => {
     const p = playerRef.current;
     if (!p) return;
+    const start = startRef.current;
+    if (start === undefined) lateStartVideoRef.current = id;
+    else {
+      lateStartVideoRef.current = null;
+      showResumeChip(start);
+    }
+    const arg = { videoId: id, startSeconds: start && start > 0 ? Math.floor(start) : 0 };
     if (autoplayRef.current) {
       // Tắt tiếng trước khi nạp — giống hệt lúc mở video đầu tiên (xem onReady): tự phát
       // khi đang tắt tiếng thì trình duyệt luôn cho phép; chạy được rồi mới bật tiếng lại.
       p.mute?.();
-      p.loadVideoById(id);
+      p.loadVideoById(arg);
     } else {
-      p.cueVideoById?.(id);
+      p.cueVideoById?.(arg);
     }
   };
+
+  /** Vị trí xem dở về muộn (tiến độ xem tải xong SAU lúc video đã mở) → tua tới luôn, miễn là
+      bé mới xem được chưa tới 20 giây (lỡ bé đã tự tua đi chỗ khác thì thôi, không giành lại). */
+  const applyLateStart = () => {
+    const p = playerRef.current;
+    const start = startRef.current;
+    if (!p || !readyRef.current || start === undefined) return;
+    if (lateStartVideoRef.current !== wantedVideoIdRef.current) return;
+    lateStartVideoRef.current = null;
+    const now = p.getCurrentTime?.() ?? 0;
+    if (start > 0 && now < 20 && now < start) {
+      p.seekTo?.(start, true);
+      showResumeChip(start);
+    }
+  };
+  useEffect(() => {
+    applyLateStart();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [startSeconds]);
 
   useEffect(() => {
     let cancelled = false;
@@ -418,7 +486,7 @@ export function SafeYouTubePlayer({
 
   const playlist = playlistVideos ?? [];
 
-  const { panelOpen, panelIndex, seekLabel, playlistStage, playlistIndex, centerIcon } = useTvPlayerControls({
+  const { panelOpen, panelIndex, seek, pauseInfo, playlistStage, playlistIndex, centerIcon } = useTvPlayerControls({
     wrapRef,
     adapter,
     actions,
@@ -444,7 +512,27 @@ export function SafeYouTubePlayer({
           {centerIcon === 'pause' ? <Pause /> : <Play />}
         </div>
       )}
-      <PlayerControlBar open={panelOpen} actions={actions} activeIndex={panelIndex} seekLabel={seekLabel} />
+      {resumeChip && (
+        <div key={resumeChip.key} className="player-resume-chip" onAnimationEnd={() => setResumeChip(null)}>
+          {resumeChip.text}
+        </div>
+      )}
+      {seek ? (
+        <SeekOverlay
+          target={seek.target}
+          duration={seek.duration}
+          showPreview={!seek.committed}
+          preview={{ type: 'youtube', videoId }}
+          raised={playlistStage === 1}
+        />
+      ) : (
+        pauseInfo &&
+        paused &&
+        playlistStage !== 2 && (
+          <SeekOverlay target={pauseInfo.current} duration={pauseInfo.duration} showPreview={false} raised={playlistStage === 1} />
+        )
+      )}
+      <PlayerControlBar open={panelOpen} actions={actions} activeIndex={panelIndex} />
       <PlayerPlaylistDrawer stage={playlistStage} videos={playlist} activeIndex={playlistIndex} currentVideoId={videoId} />
     </div>
   );

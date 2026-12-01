@@ -10,6 +10,9 @@ import { useTvPlayerControls, type PanelAction, type MobilePlayerAdapter } from 
 import { PlayerControlBar } from './PlayerControlBar';
 import { PlayerPlaylistDrawer } from './PlayerPlaylistDrawer';
 import { WatchCountdownBadge } from './WatchCountdownBadge';
+import { SeekOverlay } from './SeekOverlay';
+import { formatClock } from '@/utils/formatClock';
+import { reportError } from '@/lib/errorReporter';
 import type { ResolvedVideo } from '@/types';
 // toPlayableUrl (bí danh của resolvePlayableUrl) — quyết định ĐÚNG 1 NƠI DUY NHẤT link nào sẽ
 // thật sự được gọi để phát: Google Drive → trạm trung chuyển Drive (/api/gdrive-file, xem
@@ -45,9 +48,11 @@ interface Props {
   url: string;
   title: string;
   /** Gọi định kỳ với % đã xem (0-100) VÀ số giây hiện tại — dùng để hiện % đã xem trên thẻ
-      video và tính giờ xem (Báo cáo tuần). KHÔNG còn dùng để tua tới chỗ cũ nữa — mọi video
-      giờ luôn phát từ đầu (xem chú thích ở PlayerPage.tsx). */
+      video, tính giờ xem (Báo cáo tuần) và lưu chỗ đang xem dở (xem startSeconds). */
   onProgress?: (percent: number, seconds: number) => void;
+  /** XEM TIẾP ĐÚNG CHỖ (v1.3.0) — cùng ý nghĩa với prop cùng tên ở SafeYouTubePlayer.tsx: mở tại
+      giây này (0 = từ đầu); undefined = chưa biết, biết rồi thì tua tới nếu bé chưa xem quá 20s. */
+  startSeconds?: number;
   onEnded?: () => void;
   /** true khi video được mở từ trong 1 playlist — tự vào chế độ TOÀN MÀN HÌNH CỦA TRÌNH
       DUYỆT (Fullscreen API thật). Trình phát nổi trên điện thoại (MobilePlayerHost) tự vẽ
@@ -109,8 +114,35 @@ export function DirectVideoPlayer({
   onAdapterReady,
   artworkUrl,
   onHasVideoChange,
+  startSeconds,
 }: Props) {
   const wrapRef = useRef<HTMLDivElement>(null);
+  const startRef = useRef(startSeconds);
+  startRef.current = startSeconds;
+  /** url đang chờ áp vị trí xem dở (chưa áp xong) — null = đã áp/không cần nữa. */
+  const pendingStartUrlRef = useRef<string | null>(null);
+  const [resumeChip, setResumeChip] = useState<{ key: number; text: string } | null>(null);
+
+  /** Áp vị trí xem dở cho video đang mở — chỉ khi đã biết vị trí VÀ video đã tải xong thông tin
+      (độ dài...) VÀ bé chưa tự xem/tua quá 20 giây. Gọi từ 2 phía: lúc video tải xong thông tin,
+      và lúc vị trí xem dở về muộn (xem effect [startSeconds] bên dưới). */
+  const applyStart = () => {
+    const video = videoRef.current;
+    const start = startRef.current;
+    if (!video || start === undefined || pendingStartUrlRef.current !== url) return;
+    if (video.readyState < 1) return; // chưa có thông tin video — 'loadedmetadata' sẽ gọi lại
+    pendingStartUrlRef.current = null;
+    const duration = video.duration;
+    if (start > 0 && video.currentTime < 20 && (!Number.isFinite(duration) || start < duration - 5)) {
+      video.currentTime = start;
+      setResumeChip({ key: Date.now(), text: `▶ Xem tiếp từ ${formatClock(start)}` });
+    }
+  };
+  const applyStartRef = useRef(applyStart);
+  applyStartRef.current = applyStart;
+  useEffect(() => {
+    applyStartRef.current();
+  }, [startSeconds]);
   const videoRef = useRef<HTMLVideoElement>(null);
   const hlsRef = useRef<Hls | null>(null);
   const [captionsOn, setCaptionsOn] = useState(false);
@@ -164,6 +196,7 @@ export function DirectVideoPlayer({
 
     setLoading(true);
     setLoadError(null);
+    pendingStartUrlRef.current = url;
     // true = ĐÃ thử quay lại gọi thẳng nguồn gốc (bỏ qua trạm trung chuyển) cho đúng url hiện
     // tại — chỉ thử lại ĐÚNG 1 LẦN, tránh lặp mãi nếu cả 2 cách đều lỗi thật (link hỏng...).
     let usedFallback = false;
@@ -285,6 +318,7 @@ export function DirectVideoPlayer({
         }
       }
       setLoadError(msg);
+      reportError('video', `Không phát được: ${title || url}`, `${msg}\nmã lỗi: ${mediaError?.code ?? '?'}\n${url}`);
     };
 
     // LỖI HIỆU NĂNG ĐÃ SỬA: sự kiện 'timeupdate' của thẻ <video> nổ ra RẤT DỒN DẬP (trình duyệt
@@ -315,6 +349,7 @@ export function DirectVideoPlayer({
     // ra TRƯỚC 'loadeddata' nên kịp báo trước khi màn hình hiện nội dung.
     const onLoadedMetadata = () => {
       onHasVideoChangeRef.current?.(video.videoWidth > 0 && video.videoHeight > 0);
+      applyStartRef.current();
     };
     video.addEventListener('playing', onPlaying);
     video.addEventListener('loadeddata', onLoadedData);
@@ -345,6 +380,20 @@ export function DirectVideoPlayer({
     else video.pause();
     setPaused(!video.paused);
   };
+
+  // Giữ `paused` luôn đúng kể cả khi tạm dừng/phát bằng cách khác ngoài nút OK (nút của chính
+  // trình phát, màn hình khoá điện thoại...) — thanh thời gian lúc tạm dừng dựa vào đây.
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video) return;
+    const sync = () => setPaused(video.paused);
+    video.addEventListener('play', sync);
+    video.addEventListener('pause', sync);
+    return () => {
+      video.removeEventListener('play', sync);
+      video.removeEventListener('pause', sync);
+    };
+  }, []);
 
   /** Bật/tắt phụ đề đi kèm video (nếu link video có sẵn phụ đề). */
   const toggleCaptions = () => {
@@ -468,7 +517,7 @@ export function DirectVideoPlayer({
 
   const playlist = playlistVideos ?? [];
 
-  const { panelOpen, panelIndex, seekLabel, playlistStage, playlistIndex, centerIcon } = useTvPlayerControls({
+  const { panelOpen, panelIndex, seek, pauseInfo, playlistStage, playlistIndex, centerIcon } = useTvPlayerControls({
     wrapRef,
     adapter,
     actions,
@@ -494,7 +543,27 @@ export function DirectVideoPlayer({
           {centerIcon === 'pause' ? <Pause /> : <Play />}
         </div>
       )}
-      <PlayerControlBar open={panelOpen} actions={actions} activeIndex={panelIndex} seekLabel={seekLabel} />
+      {resumeChip && (
+        <div key={resumeChip.key} className="player-resume-chip" onAnimationEnd={() => setResumeChip(null)}>
+          {resumeChip.text}
+        </div>
+      )}
+      {seek ? (
+        <SeekOverlay
+          target={seek.target}
+          duration={seek.duration}
+          showPreview={!seek.committed}
+          preview={{ type: 'direct', src: toPlayableUrl(url), poster: artworkUrl ?? null }}
+          raised={playlistStage === 1}
+        />
+      ) : (
+        pauseInfo &&
+        paused &&
+        playlistStage !== 2 && (
+          <SeekOverlay target={pauseInfo.current} duration={pauseInfo.duration} showPreview={false} raised={playlistStage === 1} />
+        )
+      )}
+      <PlayerControlBar open={panelOpen} actions={actions} activeIndex={panelIndex} />
       <PlayerPlaylistDrawer stage={playlistStage} videos={playlist} activeIndex={playlistIndex} currentVideoId={url} />
     </div>
   );

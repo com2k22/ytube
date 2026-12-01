@@ -7,6 +7,7 @@ import { DeviceManagerCard } from '@/components/parent-dashboard/DeviceManagerCa
 import { ContentDeviceManagerCard } from '@/components/parent-dashboard/ContentDeviceManagerCard';
 import { PushSetupCard } from '@/components/parent-dashboard/PushSetupCard';
 import { HomeBackgroundCard } from '@/components/parent-dashboard/HomeBackgroundCard';
+import { RecentIssuesCard } from '@/components/parent-dashboard/RecentIssuesCard';
 import { BackupExportCard } from '@/components/parent-dashboard/BackupExportCard';
 import { ChangePinCard } from '@/components/parent-dashboard/ChangePinCard';
 
@@ -36,6 +37,7 @@ export function MobileParentAccountPage() {
         <ContentDeviceManagerCard />
         <PushSetupCard />
         <HomeBackgroundCard />
+        <RecentIssuesCard />
         <BackupExportCard />
         <ChangePinCard />
       </div>

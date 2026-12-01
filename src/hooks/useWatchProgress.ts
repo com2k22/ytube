@@ -24,6 +24,12 @@ export function useWatchProgress(profileId: string | null) {
    * PlayerPage phải đợi `loading = false` rồi mới cho trình phát khởi tạo.
    */
   const [loading, setLoading] = useState(() => !readMemoryCache(cacheKeyOf(profileId)));
+  /** `rows` hiện tại là của BÉ NÀO — đổi bé (hoặc hồ sơ bé vừa tải xong) thì có 1 nhịp vẽ mà
+      `rows`/`loading` vẫn còn là của trạng thái trước; nơi cần chính xác (xem tiếp đúng chỗ ở
+      usePlayerEngine.ts) so khớp trường này với đúng bé đang xem trước khi tin `rows`. */
+  const [loadedProfileId, setLoadedProfileId] = useState<string | null>(() =>
+    readMemoryCache(cacheKeyOf(profileId)) ? profileId : null
+  );
 
   const refresh = useCallback(async () => {
     if (!profileId) {
@@ -34,6 +40,7 @@ export function useWatchProgress(profileId: string | null) {
     const cached = readMemoryCache<WatchProgress[]>(cacheKey);
     if (cached) {
       setRows(cached);
+      setLoadedProfileId(profileId);
       setLoading(false);
     } else {
       setLoading(true);
@@ -41,11 +48,13 @@ export function useWatchProgress(profileId: string | null) {
     const { data, error } = await supabase.from('watch_progress').select('*').eq('profile_id', profileId);
     if (error) {
       console.error('[Ytube] Không tải được tiến độ xem:', error.message);
+      setLoadedProfileId(profileId);
       setLoading(false);
       return;
     }
     writeMemoryCache(cacheKey, data ?? []);
     setRows(data ?? []);
+    setLoadedProfileId(profileId);
     setLoading(false);
   }, [profileId]);
 
@@ -126,5 +135,5 @@ export function useWatchProgress(profileId: string | null) {
   const positionFor = (sourceId: string, videoRef: string) =>
     rows.find((r) => r.source_id === sourceId && r.video_ref === videoRef)?.position_seconds ?? 0;
 
-  return { rows, loading, refresh, saveProgress, summarizeSource, progressFor, positionFor };
+  return { rows, loading, loadedProfileId, refresh, saveProgress, summarizeSource, progressFor, positionFor };
 }

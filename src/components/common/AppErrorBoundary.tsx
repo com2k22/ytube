@@ -1,4 +1,5 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react';
+import { reportError } from '@/lib/errorReporter';
 
 /** Mốc thời gian (mili-giây) lần gần nhất app TỰ tải lại vì gặp lỗi — lưu ở sessionStorage
     (mất khi tắt app) để chặn vòng lặp "lỗi → tải lại → lại lỗi → tải lại..." vô tận. */
@@ -38,6 +39,8 @@ export class AppErrorBoundary extends Component<{ children: ReactNode }, State> 
 
   componentDidCatch(error: Error, info: ErrorInfo) {
     console.error('[Ytube] Lỗi giao diện — app sẽ tự mở lại:', error, info.componentStack);
+    // Ghi lại cho bố mẹ xem ở mục "Sự cố gần đây" (gửi ngay, trước khi app tự mở lại 3 giây sau).
+    reportError('crash', error?.message || String(error), [error?.stack, info.componentStack].filter(Boolean).join('\n'));
     let lastReloadAt = 0;
     try {
       lastReloadAt = Number(sessionStorage.getItem(LAST_RELOAD_KEY) ?? 0) || 0;

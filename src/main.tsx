@@ -10,6 +10,10 @@ import { AppErrorBoundary } from '@/components/common/AppErrorBoundary';
 import { ThemeProvider } from '@/context/ThemeContext';
 import { ToastProvider } from '@/components/common/Toast';
 import './index.css';
+import { installGlobalErrorReporting } from '@/lib/errorReporter';
+
+// Ghi lại lỗi code "không ai bắt" để bố mẹ thấy ở mục "Sự cố gần đây" (xem errorReporter.ts).
+installGlobalErrorReporting();
 
 // QUAN TRỌNG — vì sao chọn Router theo giao thức (file:// hay http(s)://):
 // BrowserRouter định tuyến dựa vào window.location.pathname THẬT của trình duyệt.
@@ -53,17 +57,13 @@ if (isTvScreen()) {
 }
 
 /*
-  Đăng ký phần chạy ngầm (service worker) — bắt buộc phải có thì ĐIỆN THOẠI mới nhận được
-  thông báo đẩy lúc app đã đóng.
-
-  Cố ý BỎ QUA trên TV: TV không bao giờ nhận thông báo đẩy, nên đăng ký ở đó chỉ tổ tải
-  thêm 1 file và tốn thêm bộ nhớ của một cái máy vốn đã yếu — không đổi lại được gì.
-  Cũng bỏ qua khi chạy bằng file:// (bản đóng gói cũ cho TV), vì trình duyệt không cho.
-
-  File public/sw.js CỐ Ý không lưu đệm trang nào cả, nên không có chuyện deploy bản mới mà
-  vẫn hiện bản cũ — xem ghi chú trong chính file đó.
+  Đăng ký phần chạy ngầm (service worker — public/sw.js). Từ v1.3.0 đăng ký trên MỌI thiết bị,
+  kể cả TV: ngoài thông báo đẩy (điện thoại), nó còn LƯU SẴN GIAO DIỆN APP — lần mở sau không
+  phải tải lại code, Wi-Fi chập chờn vẫn mở được app (xem chú thích đầu file sw.js: mạng bình
+  thường thì luôn là bản mới nhất, không có chuyện deploy rồi vẫn thấy bản cũ).
+  Bỏ qua khi chạy bằng file:// (bản đóng gói cũ cho TV) — trình duyệt không cho.
 */
-if ('serviceWorker' in navigator && window.location.protocol === 'https:' && !isTvScreen()) {
+if ('serviceWorker' in navigator && window.location.protocol === 'https:') {
   window.addEventListener('load', () => {
     navigator.serviceWorker.register('/sw.js').catch((err) => {
       console.error('[Ytube] Không đăng ký được service worker:', err);

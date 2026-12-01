@@ -18,6 +18,7 @@ import { ContentDeviceManagerCard } from '@/components/parent-dashboard/ContentD
 import { BackupExportCard } from '@/components/parent-dashboard/BackupExportCard';
 import { PairingCodeCard } from '@/components/parent-dashboard/PairingCodeCard';
 import { HomeBackgroundCard } from '@/components/parent-dashboard/HomeBackgroundCard';
+import { RecentIssuesCard } from '@/components/parent-dashboard/RecentIssuesCard';
 import { useFamilyAuth } from '@/hooks/useFamilyAuth';
 import { useIsPhoneScreen } from '@/lib/screenSize';
 import { MobileParentDashboard } from '@/pages/mobile/MobileParentDashboard';
@@ -192,6 +193,7 @@ function ParentDashboardPageDesktop() {
                 <ContentDeviceManagerCard />
                 <PushSetupCard />
                 <HomeBackgroundCard />
+                <RecentIssuesCard />
                 <BackupExportCard />
                 <ChangePinCard />
               </div>
