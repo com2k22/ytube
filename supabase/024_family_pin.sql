@@ -119,7 +119,8 @@ end;
 $$;
 
 revoke all on function public.check_family_pin(uuid, text) from public;
-revoke all on function public.change_family_pin(text, text) from public;
+-- Supabase tự cấp quyền chạy cho anon với mọi hàm mới — thu lại: đổi PIN chỉ dành cho bố mẹ đã đăng nhập.
+revoke all on function public.change_family_pin(text, text) from public, anon;
 revoke all on function public.family_pins_init() from public, anon, authenticated;
 grant execute on function public.check_family_pin(uuid, text) to anon, authenticated;
 grant execute on function public.change_family_pin(text, text) to authenticated;
