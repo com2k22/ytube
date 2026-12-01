@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { Clock, ListPlus, Baby, BarChart3, User, Users, BellRing } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { useProfileContext } from '@/context/ProfileContext';
-import { useTimeRules } from '@/hooks/useTimeRules';
+import { useTimeGateContext } from '@/context/TimeGateContext';
 import { SessionLiveCard } from '@/components/parent-dashboard/SessionLiveCard';
 import { TimeRuleGroupEditor } from '@/components/parent-dashboard/TimeRuleGroupEditor';
 import { BlockScreen } from '@/components/parent-dashboard/BlockScreen';
@@ -53,7 +53,7 @@ function ParentDashboardPageDesktop() {
   const [tab, setTab] = useState<Tab>('time');
   const [configProfileId, setConfigProfileId] = useState(activeProfile?.id ?? profiles[0]?.id ?? '');
   const [previewBlock, setPreviewBlock] = useState(false);
-  const { groups } = useTimeRules();
+  const { groups } = useTimeGateContext();
   const navigate = useNavigate();
 
   if (profiles.length === 0) return null;

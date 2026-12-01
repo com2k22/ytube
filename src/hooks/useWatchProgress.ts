@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useState } from 'react';
 import { supabase } from '@/lib/supabaseClient';
+import { readMemoryCache, updateMemoryCache, writeMemoryCache } from '@/lib/memoryCache';
 import type { WatchProgress } from '@/types';
+
+/** Khoá "nhớ tạm" (xem src/lib/memoryCache.ts) — tiến độ xem của đúng 1 bé. */
+const cacheKeyOf = (profileId: string | null) => (profileId ? `watch_progress:${profileId}` : null);
 
 /**
  * useWatchProgress — đọc & ghi tiến độ xem từng video (theo % đã xem) cho 1 hồ sơ.
@@ -8,7 +12,8 @@ import type { WatchProgress } from '@/types';
  * (2) sắp xếp video đang xem dở lên đầu khi mở 1 playlist.
  */
 export function useWatchProgress(profileId: string | null) {
-  const [rows, setRows] = useState<WatchProgress[]>([]);
+  // Có sẵn bản "nhớ tạm" (vd quay lại Trang chủ sau khi xem) → hiện ngay, tải bản mới ngầm.
+  const [rows, setRows] = useState<WatchProgress[]>(() => readMemoryCache(cacheKeyOf(profileId)) ?? []);
   /**
    * true = CHƯA tải xong lần đầu tiên. Quan trọng cho PlayerPage.tsx: video xem dở lần
    * trước có tua đúng chỗ được hay không phụ thuộc vào rows đã có sẵn hay chưa lúc trình
@@ -18,12 +23,20 @@ export function useWatchProgress(profileId: string | null) {
    * Đây chính là lỗi "đã lưu đúng giây trong cơ sở dữ liệu nhưng vẫn phát lại từ đầu" — nên
    * PlayerPage phải đợi `loading = false` rồi mới cho trình phát khởi tạo.
    */
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(() => !readMemoryCache(cacheKeyOf(profileId)));
 
   const refresh = useCallback(async () => {
     if (!profileId) {
       setLoading(false);
       return;
+    }
+    const cacheKey = cacheKeyOf(profileId);
+    const cached = readMemoryCache<WatchProgress[]>(cacheKey);
+    if (cached) {
+      setRows(cached);
+      setLoading(false);
+    } else {
+      setLoading(true);
     }
     const { data, error } = await supabase.from('watch_progress').select('*').eq('profile_id', profileId);
     if (error) {
@@ -31,12 +44,12 @@ export function useWatchProgress(profileId: string | null) {
       setLoading(false);
       return;
     }
+    writeMemoryCache(cacheKey, data ?? []);
     setRows(data ?? []);
     setLoading(false);
   }, [profileId]);
 
   useEffect(() => {
-    setLoading(true);
     refresh();
   }, [refresh]);
 
@@ -72,7 +85,7 @@ export function useWatchProgress(profileId: string | null) {
       console.error('[Ytube] Không lưu được tiến độ xem:', error.message);
       return;
     }
-    setRows((prev) => {
+    const applyTo = (prev: WatchProgress[]): WatchProgress[] => {
       const idx = prev.findIndex((r) => r.source_id === sourceId && r.video_ref === videoRef);
       if (idx >= 0) {
         const next = [...prev];
@@ -83,7 +96,10 @@ export function useWatchProgress(profileId: string | null) {
         ...prev,
         { id: `temp-${sourceId}-${videoRef}`, profile_id: profileId, source_id: sourceId, video_ref: videoRef, progress_percent, position_seconds, updated_at },
       ];
-    });
+    };
+    setRows(applyTo);
+    // Cập nhật luôn bản "nhớ tạm" — quay về Trang chủ là thấy ngay % mới (khối "Tiếp tục xem").
+    updateMemoryCache(cacheKeyOf(profileId), applyTo);
   };
 
   /** Tóm tắt tiến độ của cả 1 playlist: có đang xem dở không, % và số giây của video xem dở

@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Navigate, useNavigate } from 'react-router-dom';
 import { ChevronLeft, Clock, BellRing } from 'lucide-react';
-import { useTimeRules } from '@/hooks/useTimeRules';
+import { useTimeGateContext } from '@/context/TimeGateContext';
 import { TimeRuleGroupEditor } from '@/components/parent-dashboard/TimeRuleGroupEditor';
 import { BlockScreen } from '@/components/parent-dashboard/BlockScreen';
 import { useIsPhoneScreen } from '@/lib/screenSize';
@@ -16,7 +16,7 @@ import { useIsPhoneScreen } from '@/lib/screenSize';
 export function MobileParentTimePage() {
   const isPhone = useIsPhoneScreen();
   const navigate = useNavigate();
-  const { groups } = useTimeRules();
+  const { groups } = useTimeGateContext();
   const [previewBlock, setPreviewBlock] = useState(false);
   const firstWindowStart = groups.flatMap((g) => g.windows)[0]?.start ?? null;
 

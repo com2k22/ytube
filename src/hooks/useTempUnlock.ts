@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 
 const STORAGE_KEY = 'ytube.tempUnlock';
 
@@ -21,6 +21,40 @@ function read(): StoredUnlock | null {
   }
 }
 
+// ---------------------------------------------------------------------------------------
+// KHO DÙNG CHUNG cho mọi nơi gọi useTempUnlock (khung app Layout, đồng hồ đếm ngược trong
+// trình phát...). LỖI ĐÃ SỬA: trước đây MỖI nơi giữ 1 bản riêng — bố mẹ nhập PIN "cho xem ngay"
+// ở màn hình chặn thì chỉ bản của khung app biết, còn đồng hồ đếm ngược trong trình phát vẫn
+// tưởng chưa mở khoá (vẫn đếm/vẫn nhắc hết giờ) tới khi tắt app mở lại. Giờ mọi nơi đọc chung
+// 1 kho (useSyncExternalStore) — mở/khoá ở đâu thì mọi nơi đều biết ngay.
+// ---------------------------------------------------------------------------------------
+/** undefined = chưa đọc từ sessionStorage lần nào. */
+let storedCache: StoredUnlock | null | undefined;
+const listeners = new Set<() => void>();
+
+function getSnapshot(): StoredUnlock | null {
+  if (storedCache === undefined) storedCache = read();
+  return storedCache;
+}
+
+function subscribe(listener: () => void) {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+function writeStored(next: StoredUnlock | null) {
+  storedCache = next;
+  try {
+    if (next) sessionStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+    else sessionStorage.removeItem(STORAGE_KEY);
+  } catch {
+    /* trình duyệt chặn lưu — vẫn mở/khoá được trong lần mở app này, chỉ là tải lại trang thì mất */
+  }
+  listeners.forEach((l) => l());
+}
+
 /**
  * useTempUnlock — "mở khoá tạm", bỏ qua giới hạn giờ để bé được xem ngay. Có 2 kiểu:
  *
@@ -34,18 +68,11 @@ function read(): StoredUnlock | null {
  * ngay giữa lúc đang xem.
  */
 export function useTempUnlock() {
-  const [stored, setStored] = useState<StoredUnlock | null>(() => read());
+  const stored = useSyncExternalStore(subscribe, getSnapshot);
   /** Chỉ để ép React vẽ lại mỗi giây khi đang đếm ngược suất có hạn giờ. */
   const [, setTick] = useState(0);
 
-  const revoke = useCallback(() => {
-    try {
-      sessionStorage.removeItem(STORAGE_KEY);
-    } catch {
-      /* bỏ qua */
-    }
-    setStored(null);
-  }, []);
+  const revoke = useCallback(() => writeStored(null), []);
 
   // Suất có hạn giờ: đếm mỗi giây để đúng lúc hết hạn là khoá lại ngay, chứ không phải
   // chờ bé bấm gì đó app mới nhận ra.
@@ -60,13 +87,7 @@ export function useTempUnlock() {
   }, [stored, revoke]);
 
   const grant = useCallback((minutes?: number) => {
-    const value: StoredUnlock = { until: minutes && minutes > 0 ? Date.now() + minutes * 60_000 : null };
-    try {
-      sessionStorage.setItem(STORAGE_KEY, JSON.stringify(value));
-    } catch {
-      /* trình duyệt chặn lưu — vẫn mở khoá được, chỉ là tải lại trang thì mất */
-    }
-    setStored(value);
+    writeStored({ until: minutes && minutes > 0 ? Date.now() + minutes * 60_000 : null });
   }, []);
 
   const unlocked = stored !== null && (stored.until === null || Date.now() < stored.until);

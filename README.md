@@ -3,8 +3,64 @@
 Đây là code thật của ứng dụng đã được bạn duyệt qua các bản demo. Tài liệu này viết cho
 người **không phải lập trình viên**, làm theo từng bước là chạy được.
 
-**Phiên bản hiện tại: v1.1.0** — xem mục "Có gì mới ở v1.1.0" ngay dưới đây, và mục
-**9. Lịch sử phiên bản** ở cuối tài liệu cho các bản trước.
+**Phiên bản hiện tại: v1.2.0** — xem mục "Có gì mới ở v1.2.0" ngay dưới đây, và mục
+**7. Lịch sử phiên bản** ở cuối tài liệu cho các bản trước.
+
+## Có gì mới ở v1.2.0 — nhanh hơn, ổn định hơn
+
+Bản này không thêm tính năng mới, tập trung làm app **mở nhanh hơn, chuyển bài nhanh hơn,
+ít hao pin/mạng hơn và không còn "đứng hình"** khi gặp sự cố. Không cần chạy thêm file SQL nào.
+
+**Chuyển máy chủ từ Nhật (Tokyo) về Singapore** — gần Việt Nam hơn, mỗi lần app hỏi máy chủ
+nhanh hơn rõ rệt. Toàn bộ dữ liệu (gia đình, hồ sơ bé, whitelist, nhãn, luật giờ, tiến độ
+xem, "Bé thích", thiết bị, lịch sử xem 35 ngày gần nhất) đã được chép sang. Phần xử lý phía
+máy chủ trên Vercel (gửi thông báo, nhắc bằng giọng nói) cũng chạy ở Singapore (`sin1`).
+Bố mẹ chỉ cần đăng nhập lại 1 lần bằng đúng tài khoản Google cũ. Máy chủ cũ ở Tokyo được
+giữ nguyên làm bản lưu. File mới `supabase/000_full_schema.sql` chứa TOÀN BỘ cấu trúc dữ
+liệu đã tối ưu (thêm chỉ mục, rút gọn kiểm tra quyền) — cài mới chỉ cần chạy đúng 1 file này.
+
+**Mở app nhanh hơn**
+- Phần code phải tải mỗi lần mở app giảm hơn **một nửa** (đo thật: từ 357 KB xuống 156 KB
+  sau nén). Thư viện phát link `.m3u8` (nặng gần bằng cả phần còn lại của app) giờ chỉ tải
+  khi thật sự gặp link loại đó; Khu vực Bố mẹ cũng chỉ tải khi bố mẹ mở. Rõ nhất trên TV.
+- Trình duyệt được dặn **giữ lại file app** đã tải (`vercel.json`), lần mở sau không phải
+  hỏi lại máy chủ — chỉ tải lại khi có bản deploy mới.
+- "Bắt tay" sẵn với máy chủ Supabase ngay lúc mở app (giống đã làm với YouTube).
+
+**Chuyển trang, chuyển bài nhanh hơn**
+- Quay lại Trang chủ hiện nội dung **ngay**, không còn "Đang tải nội dung..." mỗi lần
+  (app nhớ tạm dữ liệu vừa xem trong lúc đang mở, vẫn tự cập nhật bản mới ngầm).
+- Danh sách video của playlist YouTube được nhớ 15 phút: mở playlist rồi bấm video không
+  phải hỏi YouTube lần nữa. Tên/ảnh các video ở "Tiếp tục xem"/"Bé thích" gộp vào 1 lượt hỏi.
+- Chuyển bài YouTube **dùng lại khung trình phát đang có** thay vì dựng lại từ đầu.
+
+**Ổn định hơn**
+- **Lưới an toàn**: lỗi bất ngờ ở bất kỳ màn hình nào không còn làm đen màn hình cả app —
+  hiện "Có trục trặc nhỏ" rồi tự mở lại sau 3 giây.
+- **Mất mạng lúc mở app**: báo đúng "Chưa kết nối được máy chủ" (trước đây trống trơn hoặc
+  báo nhầm "chưa có nội dung"), có mạng lại là nội dung tự hiện. Cũng không còn bị chặn
+  oan "Chưa đến giờ xem TV" chỉ vì không tải được giờ giấc (app nhớ cấu hình giờ xem lần
+  gần nhất) — nghe lại bài đã tải xuống lúc không có mạng không bị chặn nữa.
+- Lệnh từ xa của bố mẹ ("Kết thúc phiên", "Cho thêm giờ") không còn bị lỡ khi TV/điện thoại
+  rớt mạng đúng lúc đó — nối lại mạng là app tự hỏi lại.
+- Bố mẹ nhập PIN "cho xem ngay" thì đồng hồ đếm ngược trong trình phát cũng biết ngay.
+
+**Tính giờ xem chính xác**
+- Trước đây mọi video bị tính như dài đúng 10 phút (bài hát 2 phút vẫn trừ 10 phút; xem cả
+  playlist liền mạch nhiều giờ lại chỉ tính ~10 phút). Giờ tính **đúng thời gian thật** bé
+  đã xem, mỗi video 1 phiên riêng (bố mẹ thấy đúng tên video đang phát). Giới hạn giờ/ngày,
+  Báo cáo tuần và chuỗi ngày giữ giờ đều chính xác theo.
+- Tổng giờ xem hôm nay và Báo cáo tuần chỉ tính các bé của đúng gia đình mình.
+
+**Bớt chạy ngầm, đỡ hao pin/mạng**
+- Phần quản lý giờ xem chỉ còn 1 bộ dùng chung cho cả app (trước đây 2–4 bộ chạy song song,
+  mỗi bộ tự hỏi máy chủ 30 giây/lần); màn hình tắt thì thôi hỏi.
+- YouTube không gửi tiến độ lúc đang tạm dừng; điện thoại khoá màn hình nghe truyện thì
+  trình phát thôi vẽ lại giao diện vô ích.
+- Mỗi lần trình phát báo tiến độ, các thiết bị khác dùng luôn dữ liệu đi kèm thay vì tải lại.
+
+Bản này cũng gồm các bản sửa làm sau v1.1.0: tự chuyển bài khi hết bài trong playlist, tự
+phát lại khi nội dung tải chậm gặp lỗi mạng, tự chuyển bài lúc khoá màn hình trên điện thoại.
 
 ## Có gì mới ở v1.1.0
 
@@ -82,9 +138,11 @@ người **không phải lập trình viên**, làm theo từng bước là ch�
 ### Bước A — Tạo project Supabase & chạy SQL
 
 1. Vào https://supabase.com, tạo project mới (chọn khu vực gần Việt Nam, ví dụ Singapore).
-2. Vào **SQL Editor > New query**, dán toàn bộ nội dung file `supabase/001_schema.sql`,
-   bấm **Run**.
-3. Làm tương tự, LẦN LƯỢT theo đúng số thứ tự, với TẤT CẢ các file còn lại trong thư mục
+2. **Cách nhanh (khuyên dùng):** vào **SQL Editor > New query**, dán toàn bộ nội dung file
+   `supabase/000_full_schema.sql`, bấm **Run** — xong, BỎ QUA bước 3 bên dưới. File này đã
+   gồm sẵn mọi thay đổi của các file 001 → 022.
+   **Cách cũ:** dán toàn bộ nội dung file `supabase/001_schema.sql`, bấm **Run**, rồi:
+3. (Chỉ khi dùng cách cũ) Làm tương tự, LẦN LƯỢT theo đúng số thứ tự, với TẤT CẢ các file còn lại trong thư mục
    `supabase/` (002, 003, ... cho tới file có số lớn nhất hiện có, ví dụ
    `022_favorites_video_ref.sql`) — mỗi file dán vào 1 ô **New query** riêng rồi **Run**.
    Chạy ĐÚNG THỨ TỰ SỐ, không chạy tắt/bỏ file nào, kể cả khi cài đặt lần đầu (không phải
@@ -390,9 +448,8 @@ dùng ĐÚNG file signing key cũ để cài đè được lên bản đang có)
 - **PIN mặc định**: `1234` — vào tab "🔑 Đổi PIN" trong khu Bố mẹ để đổi ngay sau khi
   triển khai thật.
 - **% đã xem** (YouTube lẫn Google Drive/Dropbox/link trực tiếp): lưu định kỳ mỗi
-  **~5 giây thật** trong lúc đang phát (từ v1.1.0, cả 2 loại nội dung cùng nhịp báo, xem
-  "Có gì mới ở v1.1.0") — đủ tốt cho tính năng "Tiếp tục xem", không phải để chấm điểm
-  học tập chính xác tuyệt đối.
+  **~5 giây thật** trong lúc ĐANG PHÁT (tạm dừng thì thôi gửi) — đủ tốt cho tính năng "Tiếp
+  tục xem", không phải để chấm điểm học tập chính xác tuyệt đối.
 - **Playlist "mượn" từ 1 kênh đã whitelist**: không có "Tiếp tục xem" riêng (vì không
   nằm trong whitelist chính thức) — muốn có Tiếp tục xem, thêm hẳn playlist đó vào
   whitelist qua tab "Thêm nội dung".
@@ -408,9 +465,15 @@ dùng ĐÚNG file signing key cũ để cài đè được lên bản đang có)
   dữ liệu cũ (mỗi bé một bộ riêng) sang kiểu này, chạy `supabase/006_shared_time_rules.sql`
   trong SQL Editor của Supabase — ⚠️ file đó có xoá cấu hình riêng của bé thứ hai, giữ lại
   cấu hình của Mina làm bộ chung.
-- **Số phút đã xem trong ngày là ƯỚC LƯỢNG**: tính bằng cách cộng thời gian của các phiên
-  xem trong ngày (bảng `watch_sessions`), bám theo % đã xem của trình phát và cập nhật mỗi
-  ~5 giây. Đủ chính xác để giới hạn giờ xem của bé, không phải để tính từng giây.
+- **Số phút đã xem trong ngày** (từ v1.2.0 tính theo THỜI GIAN THẬT đã phát, xem "Có gì mới
+  ở v1.2.0"): cộng thời gian của các phiên xem trong ngày (bảng `watch_sessions`, mỗi video
+  1 dòng), cập nhật ~5 giây/lần trong lúc phát — có thể lệch vài giây mỗi video (lúc mới bắt
+  đầu/vừa kết thúc), không phải đồng hồ bấm giây. Lưu ý: số liệu của các ngày TRƯỚC khi
+  cập nhật v1.2.0 vẫn theo cách tính cũ (mỗi video ~10 phút), Báo cáo tuần của tuần đang dở
+  có thể trông "lệch" so với tuần sau.
+- **Cấu hình giờ xem được nhớ trên từng thiết bị** (bản tải thành công gần nhất) để lúc mất
+  mạng vẫn áp dụng đúng giờ giấc bố mẹ đã đặt. Thiết bị CHƯA từng tải được lần nào mà lại
+  mất mạng thì tạm không chặn giờ (vì không biết giờ giấc thật) — có mạng là tự áp dụng.
 - **"Bố mẹ cho xem ngay"**: nhập đúng PIN ở màn hình chặn là bỏ qua giới hạn giờ, nhưng
   CHỈ đến khi tắt app — mở lại là tự khoá theo cài đặt (lưu trong sessionStorage, loại bộ
   nhớ tự mất khi đóng app). Bố mẹ không cần nhớ đi khoá lại.
@@ -452,7 +515,11 @@ lên TV LG (webOS), mở lên là chạy full màn hình luôn, không cần tr�
 `"version"` riêng của `webos-meta/appinfo.json` (số đó chỉ TV LG dùng để biết có bản
 `.ipk` mới, xem Bước E.2.3).
 
-- **v1.1.0** (bản hiện tại) — "Bé thích" phân biệt từng tập trong playlist; Tải xuống
+- **v1.2.0** (bản hiện tại) — Tối ưu tốc độ & độ ổn định: phần code tải lúc mở app giảm hơn
+  một nửa, quay lại Trang chủ hiện ngay, chuyển bài YouTube nhanh hơn, lưới an toàn tự mở
+  lại khi lỗi, báo đúng khi mất mạng + tự hiện lại khi có mạng, không chặn giờ oan khi mất
+  mạng, tính giờ xem theo thời gian thật, bớt chạy ngầm. Xem "Có gì mới ở v1.2.0".
+- **v1.1.0** — "Bé thích" phân biệt từng tập trong playlist; Tải xuống
   nghe offline (Google Drive/Dropbox/link trực tiếp); sửa lỗi kẹt "Đang tải" khi mở 1 tập
   Drive/Dropbox trong playlist tự tạo qua Bé thích/Tiếp tục xem/danh sách trong trình
   phát; tối ưu hiệu năng phát Google Drive/Dropbox (giảm mạnh số yêu cầu mạng lên

@@ -1,6 +1,36 @@
 import { fileURLToPath, URL } from 'node:url'
-import { defineConfig } from 'vite'
+import { defineConfig, loadEnv, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
+
+/**
+ * "Bắt tay" trước với máy chủ Supabase (preconnect) ngay trong index.html — giống cách đã làm
+ * sẵn cho YouTube. Supabase là nơi app hỏi dữ liệu ĐẦU TIÊN khi mở (hồ sơ, whitelist, giờ
+ * xem...) và máy chủ đặt ở Nhật, mỗi lần mở kết nối mới mất thêm vài lượt đi-về; làm sẵn song
+ * song trong lúc trình duyệt còn đang tải code app thì tới lúc hỏi dữ liệu đường đã thông.
+ *
+ * Làm bằng plugin (thay vì viết thẳng "%VITE_SUPABASE_URL%" vào index.html) vì: lỡ thiếu biến
+ * VITE_SUPABASE_URL (máy chưa có .env, bản preview chưa khai báo...) thì cách viết thẳng làm
+ * HỎNG CẢ BƯỚC BUILD (đã thử: Vite báo "URI malformed"). Plugin này thiếu biến thì chỉ lặng lẽ
+ * bỏ qua, build vẫn chạy bình thường như trước.
+ */
+function preconnectSupabase(supabaseUrl: string | undefined): Plugin {
+  return {
+    name: 'ytube-preconnect-supabase',
+    transformIndexHtml() {
+      if (!supabaseUrl) return []
+      let origin: string
+      try {
+        origin = new URL(supabaseUrl).origin
+      } catch {
+        return []
+      }
+      return [
+        { tag: 'link', attrs: { rel: 'preconnect', href: origin, crossorigin: true }, injectTo: 'head' },
+        { tag: 'link', attrs: { rel: 'dns-prefetch', href: origin }, injectTo: 'head' },
+      ]
+    },
+  }
+}
 
 // Cấu hình Vite cho ứng dụng Ytube (Mina & Cốm)
 //
@@ -13,8 +43,9 @@ import react from '@vitejs/plugin-react'
 //
 // Nhờ vậy file này quay về đúng cấu hình Vite tiêu chuẩn — ít chỗ hỏng, dễ hiểu, và mọi
 // thứ chạy được trên web thì cũng chạy y hệt trên TV.
-export default defineConfig({
-  plugins: [react()],
+export default defineConfig(({ mode }) => ({
+  // loadEnv đọc cả file .env (máy anh) lẫn biến môi trường khai báo trên Vercel lúc build.
+  plugins: [react(), preconnectSupabase(loadEnv(mode, process.cwd(), 'VITE_').VITE_SUPABASE_URL)],
   // base: '/' (ĐƯỜNG DẪN TUYỆT ĐỐI) — trước đây để './' (đường dẫn TƯƠNG ĐỐI) từ thời còn
   // mở qua file://. Giờ app luôn chạy qua https://<tên-miền>/... (xem prepare-webos.js) và
   // có NHIỀU ĐƯỜNG DẪN khác nhau (/, /parent, /player, /channel/...). Với base './', mở
@@ -41,4 +72,4 @@ export default defineConfig({
     // điện thoại/máy tính đời mới.
     target: 'es2015',
   },
-})
+}))

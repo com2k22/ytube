@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useState } from 'react';
 import { supabase } from '@/lib/supabaseClient';
+import { readMemoryCache, updateMemoryCache, writeMemoryCache } from '@/lib/memoryCache';
 import type { Favorite } from '@/types';
+
+/** Khoá "nhớ tạm" (xem src/lib/memoryCache.ts) — danh sách "Bé thích" của đúng 1 bé. */
+const cacheKeyOf = (profileId: string | null) => (profileId ? `favorites:${profileId}` : null);
 
 /**
  * useFavorites — đọc & bấm tim "yêu thích" cho 1 hồ sơ (xem supabase/021_favorites.sql +
@@ -17,8 +21,9 @@ import type { Favorite } from '@/types';
  * lưu tiến độ xem.
  */
 export function useFavorites(profileId: string | null) {
-  const [rows, setRows] = useState<Favorite[]>([]);
-  const [loading, setLoading] = useState(true);
+  // Có sẵn bản "nhớ tạm" (vd quay lại Trang chủ) → hiện ngay, tải bản mới ngầm.
+  const [rows, setRows] = useState<Favorite[]>(() => readMemoryCache(cacheKeyOf(profileId)) ?? []);
+  const [loading, setLoading] = useState(() => !readMemoryCache(cacheKeyOf(profileId)));
 
   const refresh = useCallback(async () => {
     if (!profileId) {
@@ -26,18 +31,26 @@ export function useFavorites(profileId: string | null) {
       setLoading(false);
       return;
     }
+    const cacheKey = cacheKeyOf(profileId);
+    const cached = readMemoryCache<Favorite[]>(cacheKey);
+    if (cached) {
+      setRows(cached);
+      setLoading(false);
+    } else {
+      setLoading(true);
+    }
     const { data, error } = await supabase.from('favorites').select('*').eq('profile_id', profileId);
     if (error) {
       console.error('[Ytube] Không tải được danh sách yêu thích:', error.message);
       setLoading(false);
       return;
     }
+    writeMemoryCache(cacheKey, data ?? []);
     setRows(data ?? []);
     setLoading(false);
   }, [profileId]);
 
   useEffect(() => {
-    setLoading(true);
     refresh();
   }, [refresh]);
 
@@ -56,7 +69,10 @@ export function useFavorites(profileId: string | null) {
     if (!profileId) return;
     const wasFavorite = isFavorite(sourceId, videoRef);
     if (wasFavorite) {
-      setRows((prev) => prev.filter((r) => !(r.source_id === sourceId && r.video_ref === videoRef)));
+      const removeIt = (prev: Favorite[]) => prev.filter((r) => !(r.source_id === sourceId && r.video_ref === videoRef));
+      setRows(removeIt);
+      // Bỏ luôn khỏi bản "nhớ tạm" — quay về Trang chủ không còn thấy thoáng qua trong "Bé thích".
+      updateMemoryCache(cacheKeyOf(profileId), removeIt);
       const { error } = await supabase
         .from('favorites')
         .delete()

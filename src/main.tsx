@@ -1,8 +1,12 @@
+// PHẢI đứng ĐẦU TIÊN — bổ sung hàm còn thiếu cho trình duyệt TV đời cũ (xem polyfills.ts).
+import '@/lib/polyfills';
 import React from 'react';
 import ReactDOM from 'react-dom/client';
 import { BrowserRouter, HashRouter } from 'react-router-dom';
 import App from './App';
 import { ProfileProvider } from '@/context/ProfileContext';
+import { TimeGateProvider } from '@/context/TimeGateContext';
+import { AppErrorBoundary } from '@/components/common/AppErrorBoundary';
 import { ThemeProvider } from '@/context/ThemeContext';
 import { ToastProvider } from '@/components/common/Toast';
 import './index.css';
@@ -67,16 +71,24 @@ if ('serviceWorker' in navigator && window.location.protocol === 'https:' && !is
   });
 }
 
+// AppErrorBoundary bọc NGOÀI CÙNG — lưới an toàn: lỗi giao diện ở bất kỳ đâu (kể cả trong các
+// Provider) thì hiện màn hình "Có trục trặc nhỏ" rồi tự mở lại app, thay vì đen màn hình hẳn.
+// TimeGateProvider (quản lý giờ xem, dùng chung cả app) nằm TRONG ProfileProvider vì cần biết
+// danh sách các bé của gia đình để chỉ cộng giờ xem của đúng nhà mình.
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
-    <Router>
-      <ProfileProvider>
-        <ThemeProvider>
-          <ToastProvider>
-            <App />
-          </ToastProvider>
-        </ThemeProvider>
-      </ProfileProvider>
-    </Router>
+    <AppErrorBoundary>
+      <Router>
+        <ProfileProvider>
+          <TimeGateProvider>
+            <ThemeProvider>
+              <ToastProvider>
+                <App />
+              </ToastProvider>
+            </ThemeProvider>
+          </TimeGateProvider>
+        </ProfileProvider>
+      </Router>
+    </AppErrorBoundary>
   </React.StrictMode>
 );

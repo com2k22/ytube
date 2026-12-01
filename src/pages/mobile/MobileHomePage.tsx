@@ -4,6 +4,8 @@ import { Sparkles, Clock, Tv, ChevronRight, Moon, Play, Heart } from 'lucide-rea
 import { useHomeContent } from '@/hooks/useHomeContent';
 import { useMobilePlayback } from '@/context/MobilePlaybackContext';
 import { ProfileSwitcher } from '@/components/navigation/ProfileSwitcher';
+import { useProfileContext } from '@/context/ProfileContext';
+import { ConnectionProblemNote } from '@/components/common/ConnectionProblemNote';
 import type { AllowedSource, ContentLabel } from '@/types';
 
 /** Tên nhãn dùng làm nguồn cho khu Truyện trên điện thoại — so khớp không phân biệt hoa/
@@ -41,9 +43,11 @@ export function MobileHomePage() {
   const navigate = useNavigate();
   const { playVideo } = useMobilePlayback();
   const home = useHomeContent();
+  const { error: profilesError } = useProfileContext();
   const {
     activeProfile,
     loading,
+    sourcesError,
     sources,
     allLabels,
     labelsOf,
@@ -121,7 +125,13 @@ export function MobileHomePage() {
     navigate('/player');
   };
 
-  if (!activeProfile) return null;
+  if (!activeProfile) {
+    return profilesError ? (
+      <main className="main">
+        <ConnectionProblemNote />
+      </main>
+    ) : null;
+  }
 
   return (
     <main className="main mobile-home">
@@ -169,9 +179,11 @@ export function MobileHomePage() {
         <span>Chào {activeProfile.name}!</span>
       </div>
 
-      {loading && <p style={{ opacity: 0.6 }}>Đang tải nội dung...</p>}
+      {loading && !sourcesError && <p style={{ opacity: 0.6 }}>Đang tải nội dung...</p>}
 
-      {!loading && sources.length === 0 && (
+      {sourcesError && sources.length === 0 && <ConnectionProblemNote />}
+
+      {!loading && !sourcesError && sources.length === 0 && (
         <p style={{ opacity: 0.7 }}>
           Chưa có nội dung nào trong whitelist của {activeProfile.name}. Vào "Khu vực Bố mẹ" để thêm playlist, video
           hoặc kênh đầu tiên nhé.

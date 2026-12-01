@@ -77,10 +77,44 @@ async function filterOutShorts(videoIds: string[], key: string): Promise<Set<str
 }
 
 /**
- * Lấy danh sách video trong 1 playlist YouTube (tối đa 50 video / trang, lấy 1 trang đầu).
- * ĐÃ TỰ LỌC BỎ Shorts — xem giải thích ở SHORT_MAX_SECONDS phía trên.
+ * "Nhớ tạm" danh sách video của từng playlist trong 15 phút (chỉ trong bộ nhớ, tắt app là mất).
+ *
+ * Trước đây: mở 1 playlist (trang chi tiết) rồi bấm vào 1 video → trình phát lại hỏi YouTube
+ * ĐÚNG danh sách đó thêm 1 lần nữa (để biết "video kế tiếp"), mỗi lần hỏi là 2 lượt gọi nối tiếp
+ * nhau (danh sách + độ dài để lọc Shorts) — vừa chậm, vừa tốn hạn mức API 10.000 lượt/ngày.
+ * Giờ lần thứ 2 trở đi trong 15 phút dùng ngay kết quả đã có. Cùng lúc có 2 nơi cùng hỏi 1
+ * playlist (trang chi tiết + trình phát) thì cũng chỉ gọi YouTube đúng 1 lần (dùng chung lượt
+ * đang chạy dở). 15 phút là đủ ngắn để bố mẹ vừa thêm video mới vào playlist trên YouTube thì
+ * không phải đợi lâu mới thấy.
  */
-export async function fetchPlaylistItems(playlistId: string): Promise<YtPlaylistItem[]> {
+const PLAYLIST_CACHE_TTL_MS = 15 * 60_000;
+const playlistItemsCache = new Map<string, { at: number; promise: Promise<YtPlaylistItem[]> }>();
+
+/**
+ * Lấy danh sách video trong 1 playlist YouTube (tối đa 50 video / trang, lấy 1 trang đầu).
+ * ĐÃ TỰ LỌC BỎ Shorts — xem giải thích ở SHORT_MAX_SECONDS phía trên. Có "nhớ tạm" — xem
+ * playlistItemsCache ngay trên.
+ */
+export function fetchPlaylistItems(playlistId: string): Promise<YtPlaylistItem[]> {
+  const hit = playlistItemsCache.get(playlistId);
+  if (hit && Date.now() - hit.at < PLAYLIST_CACHE_TTL_MS) return hit.promise;
+  const promise = fetchPlaylistItemsFromApi(playlistId).then(
+    (items) => {
+      // Rỗng thường là do lỗi (thiếu API key, mạng, playlist riêng tư...) — KHÔNG nhớ kết quả
+      // rỗng, lần sau hỏi lại thật, không bị "kẹt" 15 phút ở 1 lần lỗi.
+      if (items.length === 0) playlistItemsCache.delete(playlistId);
+      return items;
+    },
+    (err) => {
+      playlistItemsCache.delete(playlistId);
+      throw err;
+    }
+  );
+  playlistItemsCache.set(playlistId, { at: Date.now(), promise });
+  return promise;
+}
+
+async function fetchPlaylistItemsFromApi(playlistId: string): Promise<YtPlaylistItem[]> {
   const key = getApiKey();
   if (!key) {
     console.warn('[Ytube] Thiếu VITE_YOUTUBE_API_KEY — không thể tải danh sách video thật.');
@@ -252,6 +286,74 @@ export async function fetchChannelPlaylists(channelId: string): Promise<YtPlayli
       itemCount: item.contentDetails?.itemCount ?? 0,
     }))
     .filter((pl: YtPlaylistInfo) => !/\bshorts?\b/i.test(pl.title) && pl.itemCount > 0);
+}
+
+export interface YtVideoInfo {
+  title: string;
+  thumbnail: string | null;
+}
+
+/** "Nhớ tạm" tên + ảnh từng video đã hỏi (chỉ trong bộ nhớ) — null = YouTube báo không có
+    (video đã xoá/riêng tư). Xem fetchVideosInfo bên dưới. */
+const videoInfoCache = new Map<string, YtVideoInfo | null>();
+
+/** Bản sao những gì đã nhớ — để Trang chủ hiện NGAY tên/ảnh khi quay lại, không chờ hỏi lại. */
+export function getCachedVideoInfos(): Record<string, YtVideoInfo | null> {
+  const out: Record<string, YtVideoInfo | null> = {};
+  videoInfoCache.forEach((info, id) => {
+    out[id] = info;
+  });
+  return out;
+}
+
+/**
+ * Lấy tên + ảnh của NHIỀU video cùng lúc — gộp tối đa 50 video vào ĐÚNG 1 lượt gọi YouTube.
+ *
+ * Trước đây Trang chủ (khối "Tiếp tục xem"/"Bé thích") hỏi YouTube TỪNG video một — 10 video
+ * là 10 lượt gọi riêng, và mỗi lần quay về Trang chủ lại hỏi lại từ đầu. Giờ: gộp 1 lượt, và
+ * video nào đã hỏi rồi thì dùng luôn kết quả nhớ tạm. Lượt gọi lỗi (mạng...) thì KHÔNG nhớ, lần
+ * sau hỏi lại; video YouTube báo không tồn tại thì nhớ là null để khỏi hỏi lại vô ích.
+ */
+export async function fetchVideosInfo(videoIds: string[]): Promise<Record<string, YtVideoInfo | null>> {
+  const result: Record<string, YtVideoInfo | null> = {};
+  const missing: string[] = [];
+  for (const id of videoIds) {
+    if (result[id] !== undefined || missing.indexOf(id) >= 0) continue;
+    if (videoInfoCache.has(id)) result[id] = videoInfoCache.get(id) ?? null;
+    else missing.push(id);
+  }
+  const key = getApiKey();
+  if (!key) {
+    for (const id of missing) result[id] = null;
+    return result;
+  }
+  for (let i = 0; i < missing.length; i += 50) {
+    const batch = missing.slice(i, i + 50);
+    try {
+      const url = `${API_BASE}/videos?part=snippet&id=${batch.map(encodeURIComponent).join(',')}&key=${key}`;
+      const res = await fetch(url);
+      if (!res.ok) {
+        for (const id of batch) result[id] = null;
+        continue;
+      }
+      const data = await res.json();
+      const found = new Map<string, YtVideoInfo>();
+      for (const item of data.items ?? []) {
+        found.set(item.id, {
+          title: item.snippet?.title ?? 'Video',
+          thumbnail: item.snippet?.thumbnails?.medium?.url ?? null,
+        });
+      }
+      for (const id of batch) {
+        const info = found.get(id) ?? null;
+        videoInfoCache.set(id, info);
+        result[id] = info;
+      }
+    } catch {
+      for (const id of batch) result[id] = null;
+    }
+  }
+  return result;
 }
 
 /** Lấy tiêu đề + ảnh của 1 video đơn lẻ (dùng cho loại nguồn "youtube_video"). */

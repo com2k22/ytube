@@ -9,6 +9,13 @@ import { extractVideoId } from '@/utils/youtubeParser';
 import { fetchPlaylistItems } from '@/lib/youtube';
 import type { ResolvedVideo } from '@/types';
 
+/** Tính giờ xem (xem khối "TÍNH GIỜ XEM" trong usePlayerEngine): 2 lần trình phát báo tiến độ
+    cách nhau tối đa bấy nhiêu giây thì vẫn coi là "đang xem liên tục"... */
+const MAX_TICK_GAP_SECONDS = 15;
+/** ...cách nhau lâu hơn thế (tạm dừng lâu, máy chạy ngầm) → chỉ cộng tối đa bấy nhiêu giây,
+    phòng trường hợp tua/nhảy vị trí bất thường. */
+const MAX_CATCHUP_SECONDS = 120;
+
 /** Các tham số xác định "đang phát video nào" — TRÙNG với các tham số query string mà
     PlayerPage.tsx (TV/iPad/máy tính) vẫn dùng lâu nay (?sourceId=&videoId=&directUrl=&
     title=&playlistId=), nhưng tách thành 1 object riêng để dùng được ở CẢ 2 nơi: PlayerPage
@@ -100,7 +107,6 @@ export function usePlayerEngine({
   const { sources: allSources } = useAllowedSources(activeProfile?.id ?? null);
   const { saveProgress } = useWatchProgress(activeProfile?.id ?? null);
   const { session, startSession, heartbeat } = useWatchSession(activeProfile?.id ?? null);
-  const startedRef = useRef(false);
   /** Toàn bộ video của playlist, ĐÚNG THỨ TỰ (kể cả video đang phát). */
   const [playlistVideos, setPlaylistVideos] = useState<ResolvedVideo[]>([]);
   /** Số giây còn lại trước khi tự chuyển video kế tiếp. null = không đang đếm. */
@@ -126,18 +132,22 @@ export function usePlayerEngine({
     directUrl = source.url;
   }
 
-  useEffect(() => {
-    if (!title || startedRef.current) return;
-    startedRef.current = true;
-    startSession(title, sourceId);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [title]);
+  /** id phiên xem (bảng watch_sessions) do CHÍNH trình phát này tạo cho video đang phát — xem
+      khối "TÍNH GIỜ XEM" bên dưới. */
+  const mySessionIdRef = useRef<string | null>(null);
+  /** MỌI phiên do trình phát này đã tạo (kể cả của các video trước trong cùng lượt xem). */
+  const ownSessionIdsRef = useRef<Set<string>>(new Set());
 
-  // Phụ huynh bấm "Kết thúc phiên xem ngay" ở xa → tự động thoát.
+  // Phụ huynh bấm "Kết thúc phiên xem ngay" ở xa → tự động thoát. Chỉ tính khi đúng là phiên
+  // của video ĐANG PHÁT trên chính máy này — trước đây cứ thấy "phiên mới nhất của bé" đang tắt
+  // là thoát, nên lỡ lúc vừa mở video, lượt tải phiên về TRƯỚC khi phiên mới kịp tạo (mang theo
+  // phiên CŨ đã bị bố mẹ tắt từ hôm trước) là trình phát tự thoát ngay dù bé vừa bấm xem.
+  // (Tính cả phiên của video NGAY TRƯỚC do chính máy này tạo: bố mẹ bấm "Kết thúc" đúng lúc máy
+  // vừa chuyển bài, phiên mới chưa kịp tạo xong thì lệnh rơi vào phiên cũ — vẫn phải thoát.)
   useEffect(() => {
-    if (session && !session.is_active) onExit();
+    if (session && !session.is_active && ownSessionIdsRef.current.has(session.id)) onExit();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [session?.is_active]);
+  }, [session?.id, session?.is_active]);
 
   useEffect(() => {
     // Giữ NGUYÊN THỨ TỰ và giữ cả video đang phát trong danh sách — nhờ vậy mới biết được
@@ -284,6 +294,65 @@ export function usePlayerEngine({
   }, []);
   useWatchStretchTicker(windowVisible);
 
+  // ===================================================================================
+  // TÍNH GIỜ XEM (dùng cho giới hạn giờ xem mỗi ngày, Báo cáo tuần, chuỗi ngày giữ giờ)
+  // -----------------------------------------------------------------------------------
+  // LỖI ĐÃ SỬA — trước đây số giây đã xem được tính bằng "% đã xem × 6", nghĩa là video NÀO
+  // cũng bị coi là dài đúng 10 phút: xem trọn 1 bài hát 2 phút vẫn bị trừ 10 phút giờ xem;
+  // còn xem 1 playlist liên tục nhiều giờ thì cả chuỗi dùng CHUNG 1 phiên (chỉ tạo 1 lần lúc
+  // mở trình phát) và con số bị GHI ĐÈ theo video đang phát, nên cả buổi chỉ tính tối đa ~10
+  // phút — giới hạn giờ xem gần như không chặn được khi bé xem liền mạch. Thẻ "Phiên xem hiện
+  // tại" của bố mẹ cũng chỉ hiện mãi tên video ĐẦU TIÊN của chuỗi.
+  //
+  // Giờ: (1) mỗi video là 1 phiên riêng (đúng tên video đang phát, bố mẹ thấy đúng); (2) cộng
+  // dồn thời gian THẬT bé đã xem — mỗi lần trình phát báo tiến độ (~5 giây/lần, chỉ khi đang
+  // phát) thì cộng thêm đúng số giây đã trôi qua kể từ lần báo trước, CHỈ KHI video thật sự có
+  // chạy tiếp (vị trí phát tăng lên) — tạm dừng thì không cộng.
+  // ===================================================================================
+  // (2 hằng số MAX_TICK_GAP_SECONDS/MAX_CATCHUP_SECONDS khai ở đầu file.)
+  /** Tổng số giây đã xem video HIỆN TẠI (đặt lại về 0 mỗi khi đổi video). */
+  const watchedSecondsRef = useRef(0);
+  /** Lần báo tiến độ gần nhất: lúc nào (mili-giây) và đang ở giây thứ mấy của video. */
+  const lastTickRef = useRef<{ at: number; position: number } | null>(null);
+  /** Video (currentKey) mà mySessionIdRef đang thuộc về — chỉ ghi giờ xem khi khớp. */
+  const sessionKeyRef = useRef<string | null>(null);
+  /** Video đang được tạo phiên (chống tạo trùng 2 phiên cho cùng 1 video). */
+  const startingKeyRef = useRef<string | null>(null);
+
+  const profileId = activeProfile?.id ?? null;
+
+  // Đổi sang video khác (hoặc đổi sang bé khác trong lúc trình phát nổi trên điện thoại vẫn
+  // đang phát) → bắt đầu đếm lại từ 0 cho phiên mới, không cộng trùng giây của phiên trước.
+  // Mốc bắt đầu là NGAY LÚC ĐỔI (vị trí 0) chứ không để trống — nhờ vậy lần báo tiến độ đầu
+  // tiên của video mới đã được cộng luôn (trước đây mất trắng tới 5 giây đầu mỗi video).
+  useEffect(() => {
+    watchedSecondsRef.current = 0;
+    lastTickRef.current = currentKey ? { at: Date.now(), position: 0 } : null;
+  }, [currentKey, profileId]);
+
+  // Mỗi video 1 phiên xem riêng. Chờ có ĐỦ tên video (title) VÀ hồ sơ bé (profileId) mới tạo —
+  // lỡ 1 trong 2 về chậm (vd mở thẳng trang phát lúc app vừa bật, danh sách hồ sơ chưa tải
+  // xong) thì giờ xem vẫn đang được cộng dồn ở trên, tạo phiên xong lần báo kế tiếp ghi đủ tổng.
+  // (LỖI CŨ ĐÃ SỬA LUÔN: trước đây trường hợp hồ sơ về chậm đó thì KHÔNG BAO GIỜ tạo phiên —
+  // bố mẹ không thấy bé đang xem gì, giờ xem của cả lượt đó không được tính.)
+  useEffect(() => {
+    if (!currentKey || !title || !profileId) return;
+    const startKey = `${profileId}|${currentKey}`;
+    if (startingKeyRef.current === startKey) return;
+    startingKeyRef.current = startKey;
+    mySessionIdRef.current = null;
+    sessionKeyRef.current = null;
+    const key = currentKey;
+    startSession(title, sourceId).then((created) => {
+      if (!created) return;
+      ownSessionIdsRef.current.add(created.id);
+      if (startingKeyRef.current !== startKey) return;
+      mySessionIdRef.current = created.id;
+      sessionKeyRef.current = key;
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentKey, title, profileId]);
+
   /** LỖI ĐÃ SỬA: trước đây chỉ lưu tiến độ xem khi có `ytVideoId` — nội dung 'direct' (link
       Google Drive/Dropbox tải trực tiếp, xem khối if/else if ngay trên) LUÔN có `ytVideoId =
       null` (giá trị của nó nằm ở `directUrl` thay vì `ytVideoId`, xem quy ước "currentKey"
@@ -297,7 +366,33 @@ export function usePlayerEngine({
       cứng — sửa xong thì cả 2 loại nội dung đều lưu/hiện tiến độ xem y hệt nhau. */
   const handleProgress = useCallback(
     (percent: number, seconds: number) => {
-      heartbeat(Math.round(percent * 6)); // ước lượng thô — xem README mục "Giới hạn đã biết"
+      // --- Cộng dồn thời gian xem THẬT (xem khối "TÍNH GIỜ XEM" phía trên) ---
+      const now = Date.now();
+      const last = lastTickRef.current;
+      if (last) {
+        const wallSeconds = Math.max(0, (now - last.at) / 1000);
+        const advanced = seconds - last.position;
+        // percent >= 100: báo "vừa xem hết" (vị trí gửi kèm là 0) → vẫn tính đoạn cuối vừa xem.
+        if (advanced > 0 || percent >= 100) {
+          // Bình thường 2 lần báo cách nhau ~5 giây → cộng đúng số giây đồng hồ đã trôi. Cách
+          // nhau quá lâu (vừa tạm dừng lâu rồi phát tiếp, hoặc máy chạy ngầm bị trình duyệt
+          // "bóp" nhịp hẹn giờ) → chỉ cộng đúng đoạn nội dung đã chạy thêm, không cộng cả quãng
+          // thời gian đứng yên.
+          const counted =
+            wallSeconds <= MAX_TICK_GAP_SECONDS
+              ? wallSeconds
+              : Math.min(Math.max(advanced, 0), wallSeconds, MAX_CATCHUP_SECONDS);
+          watchedSecondsRef.current += counted;
+        }
+      }
+      lastTickRef.current = { at: now, position: seconds };
+
+      // Chỉ ghi khi phiên của ĐÚNG video này đã tạo xong — lỡ báo trước lúc đó thì để lần sau
+      // ghi tổng (không mất giây nào vì luôn gửi TỔNG đã cộng dồn, không phải phần chênh lệch).
+      const sessionId = mySessionIdRef.current;
+      if (sessionId && sessionKeyRef.current === currentKey) {
+        heartbeat(Math.round(watchedSecondsRef.current), sessionId);
+      }
       if (sourceId && currentKey) saveProgress(sourceId, currentKey, percent, seconds);
     },
     [heartbeat, saveProgress, sourceId, currentKey]
@@ -370,6 +465,13 @@ export function usePlayerEngine({
     if (autoNextIn === null) return;
     if (autoNextIn <= 0) {
       setAutoNextIn(null);
+      // Bố mẹ bấm "xem xong video này rồi tắt" đúng trong mấy giây đếm ngược (sau khi video đã
+      // hết) → lệnh nằm ở phiên của video vừa xong; phải thoát luôn, không mở tiếp bài sau
+      // (trước khi sửa, bài sau mở ra với phiên mới nên lệnh đó bị bỏ qua).
+      if (session?.end_after_current) {
+        onExit();
+        return;
+      }
       if (nextVideo) goToVideo(nextVideo);
       return;
     }

@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { supabase } from '@/lib/supabaseClient';
+import { getFamilyId } from '@/lib/familyId';
+import { useProfileContext } from '@/context/ProfileContext';
 import { currentDayCode } from '@/utils/timeRules';
 import type { DayCode, SourceType } from '@/types';
 
@@ -101,10 +103,20 @@ export function useWeeklyReport() {
   const [report, setReport] = useState<WeeklyReport>(EMPTY_REPORT);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  // Các bé của ĐÚNG gia đình này — xem chú thích ở câu hỏi dữ liệu bên dưới.
+  const { profiles } = useProfileContext();
+  const profileIdsKey = profiles.map((p) => p.id).join(',');
 
   const refresh = useCallback(async () => {
     setLoading(true);
     setError(null);
+    const profileIds = profileIdsKey ? profileIdsKey.split(',') : [];
+    const familyId = getFamilyId();
+    if (profileIds.length === 0 || !familyId) {
+      setReport(EMPTY_REPORT);
+      setLoading(false);
+      return;
+    }
 
     // Mốc bắt đầu: 0h00 Thứ 2 của tuần này.
     const now = new Date();
@@ -112,12 +124,16 @@ export function useWeeklyReport() {
     const todayKey = localDateKey(now);
 
     // Lấy song song: các phiên xem trong tuần + danh sách nguồn (để biết icon loại nội dung).
+    // LỖI ĐÃ SỬA: trước đây 2 câu hỏi này KHÔNG lọc theo gia đình — tải về phiên xem + whitelist
+    // của MỌI gia đình dùng chung máy chủ (chỉ là không hiện ra), vừa nặng vừa không nên. Giờ
+    // chỉ lấy của đúng các bé/gia đình mình.
     const [sessionsRes, sourcesRes] = await Promise.all([
       supabase
         .from('watch_sessions')
         .select('profile_id, video_title, source_id, elapsed_seconds, started_at')
+        .in('profile_id', profileIds)
         .gte('started_at', start.toISOString()),
-      supabase.from('allowed_sources').select('id, type, title'),
+      supabase.from('allowed_sources').select('id, type, title').eq('family_id', familyId),
     ]);
 
     if (sessionsRes.error) {
@@ -210,7 +226,7 @@ export function useWeeklyReport() {
 
     setReport({ days, totalByProfile, topByProfile, maxDayMinutes });
     setLoading(false);
-  }, []);
+  }, [profileIdsKey]);
 
   useEffect(() => {
     refresh();

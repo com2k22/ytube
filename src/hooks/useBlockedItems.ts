@@ -1,7 +1,14 @@
 import { useCallback, useEffect, useState } from 'react';
 import { supabase } from '@/lib/supabaseClient';
 import { getFamilyId } from '@/lib/familyId';
+import { readMemoryCache, writeMemoryCache } from '@/lib/memoryCache';
 import type { BlockedItem, BlockedItemType } from '@/types';
+
+/** Khoá "nhớ tạm" (xem src/lib/memoryCache.ts) — danh sách chặn của đúng gia đình đã ghép. */
+const cacheKeyOf = () => {
+  const familyId = getFamilyId();
+  return familyId ? `blocked_items:${familyId}` : null;
+};
 
 /**
  * useBlockedItems — đọc & quản lý danh sách playlist/video YouTube bị phụ huynh CHỦ ĐỘNG
@@ -14,27 +21,32 @@ import type { BlockedItem, BlockedItemType } from '@/types';
  * chỉ THÊM/XOÁ mới cần đã đăng nhập đúng gia đình (xem RLS trong file SQL).
  */
 export function useBlockedItems() {
-  const [items, setItems] = useState<BlockedItem[]>([]);
-  const [loading, setLoading] = useState(true);
+  // Có sẵn bản "nhớ tạm" (vd mở lại 1 playlist vừa xem) → lọc được ngay, tải bản mới ngầm.
+  const [items, setItems] = useState<BlockedItem[]>(() => readMemoryCache(cacheKeyOf()) ?? []);
+  const [loading, setLoading] = useState(() => !readMemoryCache(cacheKeyOf()));
 
   const refresh = useCallback(async () => {
-    setLoading(true);
     const familyId = getFamilyId();
     if (!familyId) {
       setItems([]);
       setLoading(false);
       return;
     }
-    const { data, error } = await supabase
-      .from('blocked_items')
-      .select('*')
-      .eq('family_id', familyId)
-      .order('created_at', { ascending: false });
+    const cacheKey = cacheKeyOf();
+    const cached = readMemoryCache<BlockedItem[]>(cacheKey);
+    if (cached) {
+      setItems(cached);
+      setLoading(false);
+    } else {
+      setLoading(true);
+    }
+    const { data, error } = await supabase.from('blocked_items').select('*').eq('family_id', familyId).order('created_at', { ascending: false });
     if (error) {
       console.error('[Ytube] Không tải được danh sách chặn:', error.message);
       setLoading(false);
       return;
     }
+    writeMemoryCache(cacheKey, data ?? []);
     setItems(data ?? []);
     setLoading(false);
   }, []);

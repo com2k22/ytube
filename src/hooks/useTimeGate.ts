@@ -1,36 +1,18 @@
-import { useEffect, useState } from 'react';
-import { useTimeRules } from './useTimeRules';
-import { useDailyWatchUsage } from './useDailyWatchUsage';
-import { checkTimeGate, type TimeGateResult } from '@/utils/timeRules';
+import { useTimeGateContext } from '@/context/TimeGateContext';
 
 /**
- * useTimeGate — kiểm tra định kỳ (mỗi 30 giây) xem BÂY GIỜ có được xem hay không, dựa
- * trên cấu hình ở trang "Bố mẹ": đúng khung giờ chưa, và đã dùng hết tổng thời gian của
- * hôm nay chưa. Cấu hình này dùng CHUNG cho cả 2 bé.
+ * useTimeGate — BÂY GIỜ có được xem hay không, dựa trên cấu hình ở trang "Bố mẹ": đúng khung
+ * giờ chưa, và đã dùng hết tổng thời gian của hôm nay chưa. Cấu hình này dùng CHUNG cho cả 2 bé.
  *
  * Layout dùng kết quả này để bật màn hình chặn tương ứng:
  *  - reason 'daily_limit'  → "Đã hết thời gian xem hôm nay"
  *  - các trường hợp còn lại → "Chưa đến giờ xem TV"
+ *
+ * Giờ chỉ ĐỌC từ TimeGateProvider (src/context/TimeGateContext.tsx) — 1 bộ tính toán dùng
+ * chung cho cả app, thay vì mỗi nơi gọi hook này lại tự tải + tự tính riêng 1 bộ như trước
+ * (xem lý do ở TimeGateProvider). Cách dùng giữ NGUYÊN như cũ.
  */
 export function useTimeGate() {
-  const { groups, loading } = useTimeRules();
-  const { usedMinutes, loading: loadingUsage, refresh: refreshUsage } = useDailyWatchUsage();
-  const [gate, setGate] = useState<TimeGateResult>({
-    allowed: true,
-    reason: 'no_windows_defined',
-    nextWindowStart: null,
-    group: null,
-    usedMinutes: 0,
-    dailyLimitMinutes: 0,
-  });
-
-  useEffect(() => {
-    if (loading || loadingUsage) return;
-    const evaluate = () => setGate(checkTimeGate(groups, usedMinutes));
-    evaluate();
-    const interval = setInterval(evaluate, 30_000);
-    return () => clearInterval(interval);
-  }, [groups, loading, usedMinutes, loadingUsage]);
-
+  const { gate, refreshUsage } = useTimeGateContext();
   return { ...gate, refreshUsage };
 }

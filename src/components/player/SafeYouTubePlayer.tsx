@@ -114,6 +114,17 @@ export function SafeYouTubePlayer({
   const onProgressRef = useRef(onProgress);
   const onEndedRef = useRef(onEnded);
   const unmutedRef = useRef(false);
+  /** true = trình phát YouTube đã sẵn sàng nhận lệnh (đã qua onReady). */
+  const readyRef = useRef(false);
+  /** Lúc tạo khung trình phát gần nhất (mili-giây) — xem đoạn "kẹt khởi tạo" bên dưới. */
+  const createdAtRef = useRef(0);
+  /** Video MỚI NHẤT cần phát — lỡ đổi video trong lúc trình phát còn đang khởi tạo thì lúc
+      sẵn sàng (onReady) tự chuyển sang đúng video này. */
+  const wantedVideoIdRef = useRef(videoId);
+  wantedVideoIdRef.current = videoId;
+  /** Bản ref của `autoplay` — các hàm xử lý của YouTube gắn 1 lần, phải đọc giá trị mới nhất. */
+  const autoplayRef = useRef(autoplay);
+  autoplayRef.current = autoplay;
   const [captionsOn, setCaptionsOn] = useState(false);
   const [paused, setPaused] = useState(false);
   /** true = còn đang tải/chưa phát được khung hình nào — hiện đồ hoạ "Đang tải..." thay cho
@@ -183,6 +194,112 @@ export function SafeYouTubePlayer({
     });
   };
 
+  /**
+   * Tạo khung trình phát YouTube (iframe) — CHỈ 1 LẦN cho suốt lúc trình phát còn mở, các video
+   * sau dùng lại chính khung này (xem effect [videoId] bên dưới).
+   */
+  const createPlayer = (initialVideoId: string) => {
+    if (!containerRef.current) return;
+    readyRef.current = false;
+    createdAtRef.current = Date.now();
+    playerRef.current = new window.YT.Player(containerRef.current, {
+      videoId: initialVideoId,
+      host: 'https://www.youtube-nocookie.com',
+      playerVars: {
+        rel: 0,
+        modestbranding: 1,
+        iv_load_policy: 3,
+        playsinline: 1,
+        autoplay: autoplayRef.current ? 1 : 0,
+        // mute: 1 ngay từ đầu (không chỉ gọi mute() sau ở onReady) — đây mới là chỗ sửa
+        // lỗi "phải bấm Play bằng tay" trên điện thoại. Lý do: khung nhúng YouTube nằm ở
+        // 1 "trang" khác (iframe riêng, khác domain) — lệnh mute()/playVideo() app gọi ở
+        // onReady bên dưới phải đi qua 1 tin nhắn (postMessage) gửi SANG trang đó, đến
+        // chậm hơn 1 nhịp so với lúc iframe tự tải xong và lập tức thử tự phát CÓ TIẾNG
+        // theo tham số autoplay=1 — nhiều trình duyệt trên điện thoại chặn ngay lần thử
+        // có tiếng đầu tiên này, và sau khi đã bị chặn 1 lần thì lệnh playVideo() gửi tới
+        // sau đó (dù đã tắt tiếng) cũng không tự chạy lại được nữa, phải bé/bố mẹ tự bấm
+        // Play mới chạy. Đặt mute=1 thẳng vào đây khiến lần thử tự phát ĐẦU TIÊN đã tắt
+        // tiếng sẵn — trình duyệt luôn cho phép việc này, không còn bị chặn nữa.
+        mute: autoplayRef.current ? 1 : 0,
+        // cc_load_policy: 0 = KHÔNG chủ động bật phụ đề. Lưu ý: YouTube không có tham số
+        // nào ép TẮT hẳn phụ đề — chỉ có tham số ép BẬT (đặt 1). Khi để 0, YouTube vẫn có
+        // thể tự bật lại theo thói quen xem trước đó của thiết bị. Vì vậy còn phải gỡ hẳn
+        // bộ phụ đề bằng tay ở phần onReady bên dưới.
+        cc_load_policy: 0,
+      },
+      events: {
+        onReady: () => {
+          readyRef.current = true;
+          hideCaptions();
+          const p = playerRef.current;
+          const wanted = wantedVideoIdRef.current;
+          if (wanted !== initialVideoId) {
+            // Đã đổi sang video khác trong lúc khung còn đang khởi tạo → phát luôn video mới nhất.
+            playVideoInPlace(wanted);
+          } else if (autoplayRef.current) {
+            // Trình duyệt luôn cho phép tự phát nếu video đang TẮT TIẾNG — nên chủ động
+            // tắt tiếng rồi tự bấm play qua API (đáng tin cậy hơn nhiều so với chỉ dựa
+            // vào tham số autoplay=1 trên URL, vốn hay bị chặn). Bật lại tiếng ngay khi
+            // video thật sự chạy được (xem onStateChange bên dưới).
+            p?.mute?.();
+            p?.playVideo?.();
+          }
+          if (!intervalRef.current) {
+            intervalRef.current = setInterval(() => {
+              const player = playerRef.current;
+              const YT = window.YT;
+              if (!player?.getDuration || !player?.getPlayerState || !YT?.PlayerState) return;
+              // TỐI ƯU: chỉ báo tiến độ khi ĐANG PHÁT. Trước đây cứ 5 giây là báo 1 lần kể cả
+              // lúc bé đã bấm tạm dừng (dừng nửa tiếng là ~360 lượt gửi lên máy chủ vô ích,
+              // mỗi lượt kéo theo 2 yêu cầu mạng).
+              if (player.getPlayerState() !== YT.PlayerState.PLAYING) return;
+              const duration = player.getDuration();
+              const current = player.getCurrentTime();
+              if (duration > 0) onProgressRef.current?.(Math.min(100, (current / duration) * 100), current);
+            }, 5000);
+          }
+        },
+        onStateChange: (e: any) => {
+          const S = window.YT.PlayerState;
+          setPaused(e.data === S.PAUSED);
+          // Vừa có state đầu tiên (BUFFERING/PLAYING/PAUSED/CUED...) — trình phát YouTube
+          // đã thật sự cầm lái, không còn là màn hình đen vô danh nữa (kể cả lúc nó còn
+          // đang tự tải/đệm thì cũng đã có hình ảnh/vòng xoay riêng của YouTube). Tắt đồ
+          // hoạ "Đang tải..." của app từ đây — khắc phục lỗi "mất ~4s đen thui
+          // không biết đang tải hay đang lỗi" ở khoảng thời gian TRƯỚC lúc này.
+          setLoading(false);
+          // Gỡ phụ đề lần nữa ngay khi video BẮT ĐẦU CHẠY: lúc onReady, bộ phụ đề nhiều
+          // khi còn chưa nạp xong nên gỡ chưa ăn — gỡ thêm lần này mới chắc.
+          // (Không gỡ nếu bố mẹ vừa chủ động bật phụ đề lên.)
+          if (e.data === S.PLAYING && !captionsOnRef.current) hideCaptions();
+          if (!unmutedRef.current && e.data === S.PLAYING) {
+            unmutedRef.current = true;
+            playerRef.current?.unMute?.();
+          }
+          if (e.data === S.ENDED) {
+            onProgressRef.current?.(100, 0);
+            onEndedRef.current?.();
+          }
+        },
+      },
+    });
+  };
+
+  /** Phát 1 video khác NGAY TRONG khung trình phát đang có (không tạo khung mới). */
+  const playVideoInPlace = (id: string) => {
+    const p = playerRef.current;
+    if (!p) return;
+    if (autoplayRef.current) {
+      // Tắt tiếng trước khi nạp — giống hệt lúc mở video đầu tiên (xem onReady): tự phát
+      // khi đang tắt tiếng thì trình duyệt luôn cho phép; chạy được rồi mới bật tiếng lại.
+      p.mute?.();
+      p.loadVideoById(id);
+    } else {
+      p.cueVideoById?.(id);
+    }
+  };
+
   useEffect(() => {
     let cancelled = false;
     // QUAN TRỌNG — đặt lại cờ "đã bật tiếng" mỗi khi ĐỔI SANG VIDEO KHÁC.
@@ -195,87 +312,51 @@ export function SafeYouTubePlayer({
     setPaused(false);
     setLoading(true);
 
+    // TĂNG TỐC CHUYỂN BÀI: trước đây MỖI lần đổi video (tự chuyển bài, bấm bài tiếp, chọn trong
+    // danh sách...) đều PHÁ BỎ cả khung trình phát YouTube rồi dựng lại từ đầu — trình duyệt
+    // phải tải lại toàn bộ trình phát của YouTube (vài trăm KB code + bắt tay mạng lại), rõ
+    // nhất trên TV: chuyển bài mất thêm 1-2 giây màn hình chờ. Giờ khung đã sẵn sàng thì chỉ
+    // bảo nó "phát video này" (loadVideoById) — giống cách chính YouTube chuyển bài.
+    const existing = playerRef.current;
+    if (existing && readyRef.current && typeof existing.loadVideoById === 'function') {
+      playVideoInPlace(videoId);
+      return;
+    }
+    // Khung đang khởi tạo dở (chưa sẵn sàng) → không tạo thêm; lúc sẵn sàng onReady tự phát
+    // đúng video mới nhất (wantedVideoIdRef). Trừ khi đã chờ quá 10 giây mà vẫn chưa sẵn sàng
+    // (lần tạo trước bị kẹt — vd mạng TV chập chờn đúng lúc đó) → phá đi dựng lại cho video
+    // mới, không để bé đứng nhìn màn hình chờ mãi.
+    if (existing && !readyRef.current && Date.now() - createdAtRef.current < 10_000) return;
+    // Phòng hờ: khung có sẵn nhưng là đời trình phát cũ không có loadVideoById (hoặc bị kẹt
+    // như trên) → làm như cách cũ (phá đi dựng lại).
+    if (existing) {
+      existing.destroy?.();
+      playerRef.current = null;
+      readyRef.current = false;
+    }
+
     loadYouTubeApi().then(() => {
-      if (cancelled || !containerRef.current) return;
-      playerRef.current = new window.YT.Player(containerRef.current, {
-        videoId,
-        host: 'https://www.youtube-nocookie.com',
-        playerVars: {
-          rel: 0,
-          modestbranding: 1,
-          iv_load_policy: 3,
-          playsinline: 1,
-          autoplay: autoplay ? 1 : 0,
-          // mute: 1 ngay từ đầu (không chỉ gọi mute() sau ở onReady) — đây mới là chỗ sửa
-          // lỗi "phải bấm Play bằng tay" trên điện thoại. Lý do: khung nhúng YouTube nằm ở
-          // 1 "trang" khác (iframe riêng, khác domain) — lệnh mute()/playVideo() app gọi ở
-          // onReady bên dưới phải đi qua 1 tin nhắn (postMessage) gửi SANG trang đó, đến
-          // chậm hơn 1 nhịp so với lúc iframe tự tải xong và lập tức thử tự phát CÓ TIẾNG
-          // theo tham số autoplay=1 — nhiều trình duyệt trên điện thoại chặn ngay lần thử
-          // có tiếng đầu tiên này, và sau khi đã bị chặn 1 lần thì lệnh playVideo() gửi tới
-          // sau đó (dù đã tắt tiếng) cũng không tự chạy lại được nữa, phải bé/bố mẹ tự bấm
-          // Play mới chạy. Đặt mute=1 thẳng vào đây khiến lần thử tự phát ĐẦU TIÊN đã tắt
-          // tiếng sẵn — trình duyệt luôn cho phép việc này, không còn bị chặn nữa.
-          mute: autoplay ? 1 : 0,
-          // cc_load_policy: 0 = KHÔNG chủ động bật phụ đề. Lưu ý: YouTube không có tham số
-          // nào ép TẮT hẳn phụ đề — chỉ có tham số ép BẬT (đặt 1). Khi để 0, YouTube vẫn có
-          // thể tự bật lại theo thói quen xem trước đó của thiết bị. Vì vậy còn phải gỡ hẳn
-          // bộ phụ đề bằng tay ở phần onReady bên dưới.
-          cc_load_policy: 0,
-        },
-        events: {
-          onReady: () => {
-            hideCaptions();
-            if (autoplay) {
-              // Trình duyệt luôn cho phép tự phát nếu video đang TẮT TIẾNG — nên chủ động
-              // tắt tiếng rồi tự bấm play qua API (đáng tin cậy hơn nhiều so với chỉ dựa
-              // vào tham số autoplay=1 trên URL, vốn hay bị chặn). Bật lại tiếng ngay khi
-              // video thật sự chạy được (xem onStateChange bên dưới).
-              playerRef.current?.mute?.();
-              playerRef.current?.playVideo?.();
-            }
-            intervalRef.current = setInterval(() => {
-              const p = playerRef.current;
-              if (!p?.getDuration) return;
-              const duration = p.getDuration();
-              const current = p.getCurrentTime();
-              if (duration > 0) onProgressRef.current?.(Math.min(100, (current / duration) * 100), current);
-            }, 5000);
-          },
-          onStateChange: (e: any) => {
-            const S = window.YT.PlayerState;
-            setPaused(e.data === S.PAUSED);
-            // Vừa có state đầu tiên (BUFFERING/PLAYING/PAUSED/CUED...) — trình phát YouTube
-            // đã thật sự cầm lái, không còn là màn hình đen vô danh nữa (kể cả lúc nó còn
-            // đang tự tải/đệm thì cũng đã có hình ảnh/vòng xoay riêng của YouTube). Tắt đồ
-            // hoạ "Đang tải..." của app từ đây — khắc phục lỗi "mất ~4s đen thui
-            // không biết đang tải hay đang lỗi" ở khoảng thời gian TRƯỚC lúc này.
-            setLoading(false);
-            // Gỡ phụ đề lần nữa ngay khi video BẮT ĐẦU CHẠY: lúc onReady, bộ phụ đề nhiều
-            // khi còn chưa nạp xong nên gỡ chưa ăn — gỡ thêm lần này mới chắc.
-            // (Không gỡ nếu bố mẹ vừa chủ động bật phụ đề lên.)
-            if (e.data === S.PLAYING && !captionsOnRef.current) hideCaptions();
-            if (!unmutedRef.current && e.data === S.PLAYING) {
-              unmutedRef.current = true;
-              playerRef.current?.unMute?.();
-            }
-            if (e.data === S.ENDED) {
-              onProgressRef.current?.(100, 0);
-              onEndedRef.current?.();
-            }
-          },
-        },
-      });
+      if (cancelled || playerRef.current) return;
+      createPlayer(videoId);
     });
 
     return () => {
       cancelled = true;
-      if (intervalRef.current) clearInterval(intervalRef.current);
-      playerRef.current?.destroy?.();
-      playerRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [videoId]);
+
+  // Đóng hẳn trình phát (rời trang phát/đóng trình phát nổi) → lúc đó mới dọn khung YouTube.
+  useEffect(
+    () => () => {
+      if (intervalRef.current) clearInterval(intervalRef.current);
+      intervalRef.current = undefined;
+      playerRef.current?.destroy?.();
+      playerRef.current = null;
+      readyRef.current = false;
+    },
+    []
+  );
 
   /**
    * Bấm nút OK trên điều khiển TV = tạm dừng / phát tiếp.

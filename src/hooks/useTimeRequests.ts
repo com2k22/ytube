@@ -59,20 +59,47 @@ export function useTimeRequests(profileId: string | null) {
     setLoading(false);
   }, []);
 
+  // Đọc lại MỖI LẦN vẽ (không chỉ 1 lần lúc mở): thiết bị vừa "thiết lập lần đầu"/ghép sang
+  // gia đình khác thì Layout vẽ lại → giá trị này đổi → effect bên dưới tự đăng ký nghe lại
+  // đúng gia đình mới (trước khi sửa, TV vừa ghép xong phải tắt app mở lại mới nhận được câu
+  // trả lời "cho thêm giờ" của bố mẹ).
+  const familyId = getFamilyId();
+
   useEffect(() => {
     refresh();
+    if (!familyId) return;
     // Tên kênh phải KHÁC NHAU cho mỗi chỗ dùng: hook này chạy ở 2 nơi cùng lúc (khung sườn
     // của TV và thẻ duyệt trong khu Bố mẹ). Trùng tên thì Supabase coi là một kênh, một
     // trong hai bên sẽ không nhận được tin.
     const channelName = `time_requests_${Math.random().toString(36).slice(2, 10)}`;
+    let subscribedOnce = false;
     const channel = supabase
       .channel(channelName)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'time_requests' }, () => refresh())
-      .subscribe();
+      .on(
+        'postgres_changes',
+        // TỐI ƯU: chỉ nghe lời xin của ĐÚNG gia đình mình — trước đây nghe MỌI lời xin trên cả
+        // máy chủ, gia đình khác bấm xin là mọi thiết bị nhà mình cũng tải lại danh sách.
+        { event: '*', schema: 'public', table: 'time_requests', filter: `family_id=eq.${familyId}` },
+        () => refresh()
+      )
+      .subscribe((status) => {
+        // ỔN ĐỊNH: mất mạng chốc lát rồi nối lại → hỏi lại máy chủ, không bỏ sót câu trả lời
+        // "đồng ý cho thêm giờ" của bố mẹ gửi đúng lúc mất kết nối (xem useWatchSession.ts).
+        if (status !== 'SUBSCRIBED') return;
+        if (subscribedOnce) refresh();
+        subscribedOnce = true;
+      });
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') refresh();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('online', refresh);
     return () => {
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('online', refresh);
       supabase.removeChannel(channel);
     };
-  }, [refresh]);
+  }, [refresh, familyId]);
 
   /** Bé bấm xin. Trả về MÃ SỐ của lời xin vừa tạo, hoặc null nếu gửi hỏng. */
   const createRequest = useCallback(

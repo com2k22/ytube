@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { useTimeRules } from './useTimeRules';
+import { useTimeGateContext } from '@/context/TimeGateContext';
 import { findGroupForToday } from '@/utils/timeRules';
 
 const STORAGE_KEY = 'ytube.watchStretch';
@@ -57,7 +57,8 @@ function write(s: Stretch) {
 
 /** Số phút mỗi lượt xem của hôm nay (0 = không giới hạn lượt). */
 function useSessionMinutes(): number {
-  const { groups } = useTimeRules();
+  // Đọc cấu hình giờ xem dùng chung (TimeGateProvider) — không tự tải riêng 1 bộ nữa.
+  const { groups } = useTimeGateContext();
   const group = findGroupForToday(groups);
   return group?.session_minutes ?? 0;
 }

@@ -1,5 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import Hls from 'hls.js';
+// CHỈ nhập KIỂU dữ liệu (không kéo code thật vào) — thư viện hls.js nặng ~580 KB, chiếm gần
+// NỬA toàn bộ app, mà chỉ cần khi gặp link .m3u8 trên trình duyệt không tự phát được HLS (rất
+// hiếm: nội dung của bé chủ yếu là YouTube + Google Drive/Dropbox mp4/mp3). Trước đây nhập
+// thẳng ở đây nên MỌI thiết bị (kể cả TV vốn máy yếu) phải tải + đọc hết thư viện này mỗi lần
+// mở app, dù không bao giờ dùng tới. Giờ chỉ nạp thật sự lúc cần — xem loadHls() bên dưới.
+import type Hls from 'hls.js';
 import { SkipBack, SkipForward, Play, Pause, Captions } from 'lucide-react';
 import { useTvPlayerControls, type PanelAction, type MobilePlayerAdapter } from '@/hooks/useTvPlayerControls';
 import { PlayerControlBar } from './PlayerControlBar';
@@ -19,6 +24,22 @@ import type { ResolvedVideo } from '@/types';
 // (public/sw.js) sẽ không tìm thấy đúng bản đã tải trong cache lúc mất mạng, xem chú thích đầy
 // đủ trong directProxy.ts.
 import { resolvePlayableUrl as toPlayableUrl } from '@/lib/directProxy';
+
+/** Nạp thư viện hls.js đúng 1 lần, chỉ khi thật sự cần (xem chú thích ở dòng import phía
+    trên). Lỗi nạp (mất mạng giữa chừng...) thì xoá promise đã nhớ để lần sau còn thử lại được,
+    không "kẹt" mãi ở lần lỗi đầu tiên. */
+let hlsModulePromise: Promise<typeof Hls> | null = null;
+function loadHls(): Promise<typeof Hls> {
+  if (!hlsModulePromise) {
+    hlsModulePromise = import('hls.js')
+      .then((m) => m.default)
+      .catch((err) => {
+        hlsModulePromise = null;
+        throw err;
+      });
+  }
+  return hlsModulePromise;
+}
 
 interface Props {
   url: string;
@@ -151,23 +172,50 @@ export function DirectVideoPlayer({
     // về 0 mỗi khi effect chạy lại (đổi sang url khác) — đúng ý muốn: video MỚI được báo ngay
     // lần đầu, không bị "nhớ nhầm" mốc giờ của video TRƯỚC.
     let lastProgressReportedAt = 0;
+    // true = effect này đã bị dọn (đổi sang url khác / đóng trình phát) — các việc chạy chậm
+    // (nạp hls.js) xong muộn phải tự bỏ qua, không được gắn nguồn CŨ vào thẻ <video> đang phát
+    // bài MỚI.
+    let cancelled = false;
 
     /** Gán nguồn phát cho thẻ <video> — tách riêng thành hàm vì cần gọi lại LẦN 2 nếu trạm
         trung chuyển lỗi (xem onVideoError bên dưới): lỡ trạm trung chuyển CHƯA cấu hình xong
         (thiếu GDRIVE_SERVICE_ACCOUNT_JSON trên Vercel, hoặc /api/proxy-download đang lỗi tạm
         thời) thì tự động quay về gọi thẳng như cách cũ — không để nội dung đứng hẳn chỉ vì
         bước nâng cấp trạm trung chuyển chưa hoàn tất phía anh. */
-    const applySrc = (src: string) => {
+    //
+    // `onAttached` — việc cần làm NGAY SAU khi đã gán xong nguồn (tự phát). Link thường (mp4/mp3,
+    // hoặc .m3u8 mà trình duyệt tự phát được như Safari) thì gán ĐỒNG BỘ, gọi onAttached ngay —
+    // giữ y nguyên hành vi cũ. Chỉ riêng .m3u8 cần hls.js thì phải chờ nạp thư viện xong (xem
+    // loadHls) rồi mới gọi — gọi play() trước khi gắn nguồn thì trình duyệt báo lỗi, không phát.
+    const applySrc = (src: string, onAttached: () => void) => {
+      hlsRef.current?.destroy();
+      hlsRef.current = null;
       const isHls = src.toLowerCase().includes('.m3u8');
-      if (isHls && !video.canPlayType('application/vnd.apple.mpegurl') && Hls.isSupported()) {
-        hlsRef.current?.destroy();
-        const hls = new Hls();
-        hls.loadSource(src);
-        hls.attachMedia(video);
-        hlsRef.current = hls;
-      } else {
-        video.src = src;
+      if (isHls && !video.canPlayType('application/vnd.apple.mpegurl')) {
+        loadHls()
+          .then((HlsClass) => {
+            if (cancelled) return;
+            if (HlsClass.isSupported()) {
+              const hls = new HlsClass();
+              hls.loadSource(src);
+              hls.attachMedia(video);
+              hlsRef.current = hls;
+            } else {
+              video.src = src;
+            }
+            onAttached();
+          })
+          .catch(() => {
+            if (cancelled) return;
+            // Không nạp được thư viện (mất mạng đúng lúc...) — vẫn thử giao thẳng cho trình
+            // duyệt, có thể vẫn phát được; không được thì sự kiện 'error' bên dưới tự báo lỗi.
+            video.src = src;
+            onAttached();
+          });
+        return;
       }
+      video.src = src;
+      onAttached();
     };
 
     // Trình duyệt luôn cho phép tự phát nếu video đang TẮT TIẾNG — nên chủ động tắt tiếng
@@ -187,8 +235,7 @@ export function DirectVideoPlayer({
       });
     };
 
-    applySrc(toPlayableUrl(url));
-    tryAutoplay();
+    applySrc(toPlayableUrl(url), tryAutoplay);
 
     /** Tắt sẵn mọi phụ đề đi kèm video (nếu có) — mặc định app không hiện phụ đề. */
     const hideTextTracks = () => {
@@ -214,11 +261,10 @@ export function DirectVideoPlayer({
       if (!usedFallback && rewritten !== url) {
         usedFallback = true;
         setLoading(true);
-        applySrc(url);
-        // LỖI ĐÃ SỬA — xem chú thích đầy đủ ở khai báo tryAutoplay(): thiếu dòng này khiến
-        // video/audio rơi vào nhánh dự phòng (bỏ qua trạm trung chuyển) thì không tự phát nữa,
-        // đứng yên chờ bé/bố mẹ bấm Play bằng tay dù autoplay đang bật.
-        tryAutoplay();
+        // LỖI ĐÃ SỬA — xem chú thích đầy đủ ở khai báo tryAutoplay(): thiếu bước tự phát lại ở
+        // đây khiến video/audio rơi vào nhánh dự phòng (bỏ qua trạm trung chuyển) thì không tự
+        // phát nữa, đứng yên chờ bé/bố mẹ bấm Play bằng tay dù autoplay đang bật.
+        applySrc(url, tryAutoplay);
         return;
       }
       setLoading(false);
@@ -278,6 +324,7 @@ export function DirectVideoPlayer({
     video.addEventListener('ended', onEndedHandler);
 
     return () => {
+      cancelled = true;
       video.removeEventListener('playing', onPlaying);
       video.removeEventListener('loadeddata', onLoadedData);
       video.removeEventListener('loadedmetadata', onLoadedMetadata);

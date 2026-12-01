@@ -8,7 +8,7 @@ import { useContentLabels } from '@/hooks/useContentLabels';
 import { useIsPhoneScreen } from '@/lib/screenSize';
 import { loadYouTubeApi } from '@/components/player/SafeYouTubePlayer';
 import { extractVideoId, extractPlaylistId } from '@/utils/youtubeParser';
-import { fetchVideoInfo } from '@/lib/youtube';
+import { fetchVideosInfo, getCachedVideoInfos } from '@/lib/youtube';
 import { playerParamsToSearch, type PlayerEngineParams } from '@/hooks/usePlayerEngine';
 import type { AllowedSource, ContentLabel } from '@/types';
 
@@ -30,7 +30,7 @@ const CONTINUE_LIMIT = 5;
  */
 export function useHomeContent() {
   const { activeProfile } = useProfileContext();
-  const { sources, loading } = useAllowedSources(activeProfile?.id ?? null);
+  const { sources, loading, error: sourcesError } = useAllowedSources(activeProfile?.id ?? null);
   const { rows: progressRows } = useWatchProgress(activeProfile?.id ?? null);
   /** "Bé thích" (kệ ở Trang chủ điện thoại) — xem favoriteVideos bên dưới. Bấm tim để đánh
       dấu/bỏ đánh dấu CHỈ làm được trong trình phát (MobilePlayerHost.tsx tự gọi useFavorites
@@ -45,8 +45,10 @@ export function useHomeContent() {
   const isPhone = useIsPhoneScreen();
   /** Cache tên thật + ảnh đại diện của từng VIDEO trong 1 playlist YouTube thật/1 kênh (xem
       continuingVideos bên dưới) — cần gọi riêng YouTube Data API theo videoId. */
+  // Khởi tạo từ bản "nhớ tạm" dùng chung (xem fetchVideosInfo trong lib/youtube.ts) — quay về
+  // Trang chủ là có NGAY tên/ảnh, không phải hỏi YouTube lại từng video như trước.
   const [videoInfoCache, setVideoInfoCache] = useState<Record<string, { title: string; thumbnail: string | null } | null>>(
-    {}
+    getCachedVideoInfos
   );
 
   // Tải trước script YouTube IFrame Player API — xem giải thích gốc ở HomePage.tsx (trước
@@ -129,13 +131,11 @@ export function useHomeContent() {
       .map(({ r }) => r.video_ref);
     if (missingIds.length === 0) return;
     let cancelled = false;
-    Promise.all(missingIds.map((id) => fetchVideoInfo(id).then((info) => [id, info] as const))).then((results) => {
+    // Gộp TẤT CẢ video còn thiếu vào 1 lượt gọi YouTube (tối đa 50 video/lượt) thay vì mỗi
+    // video 1 lượt riêng như trước — xem fetchVideosInfo.
+    fetchVideosInfo(missingIds).then((results) => {
       if (cancelled) return;
-      setVideoInfoCache((prev) => {
-        const next = { ...prev };
-        for (const [id, info] of results) next[id] = info;
-        return next;
-      });
+      setVideoInfoCache((prev) => ({ ...prev, ...results }));
     });
     return () => {
       cancelled = true;
@@ -291,6 +291,8 @@ export function useHomeContent() {
   return {
     activeProfile,
     loading,
+    /** true = chưa tải được whitelist (mất mạng...) — đang tự thử lại, xem useAllowedSources. */
+    sourcesError,
     sources,
     allLabels,
     labelsOf,

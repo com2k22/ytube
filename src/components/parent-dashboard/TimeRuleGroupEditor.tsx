@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { CalendarDays, Trash2, Save, Plus } from 'lucide-react';
-import { useTimeRules } from '@/hooks/useTimeRules';
+import { useTimeGateContext } from '@/context/TimeGateContext';
 import { useToast } from '@/components/common/Toast';
 import type { DayCode, TimeRuleGroup, TimeWindow } from '@/types';
 
@@ -14,7 +14,9 @@ const DAY_ORDER: DayCode[] = ['T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'CN'];
  * Cấu hình này DÙNG CHUNG cho cả 2 bé — không còn chọn từng hồ sơ như trước nữa.
  */
 export function TimeRuleGroupEditor() {
-  const { groups, addGroup, deleteGroup, saveGroup } = useTimeRules();
+  // Dùng CHUNG bộ cấu hình giờ xem của cả app (TimeGateProvider) — lưu xong là màn hình chặn/
+  // đồng hồ đếm ngược trên chính thiết bị này áp dụng giờ mới NGAY, không phải tắt app mở lại.
+  const { groups, addGroup, deleteGroup, saveGroup, refreshRules } = useTimeGateContext();
   const [draft, setDraft] = useState<TimeRuleGroup[]>([]);
   const { showToast } = useToast();
 
@@ -56,6 +58,7 @@ export function TimeRuleGroupEditor() {
 
   const saveAll = async () => {
     await Promise.all(draft.map((g) => saveGroup(g)));
+    await refreshRules();
     showToast('Đã lưu cài đặt giờ xem');
   };
 

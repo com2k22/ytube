@@ -307,14 +307,29 @@ function MobilePlayerHostActive({ nowPlaying }: { nowPlaying: PlayerEngineParams
   // Thăm dò định kỳ vị trí/thời lượng/trạng thái tạm dừng — cả 2 trình phát chỉ lộ ra được
   // qua các hàm "hỏi trực tiếp" (getCurrentTime/getDuration/isPaused), không có sự kiện
   // riêng bắn ra mỗi khi đổi — nên phải tự hỏi định kỳ để vẽ lại thanh tiến độ/nút play-pause.
+  //
+  // TIẾT KIỆM PIN: chỉ thăm dò khi màn hình đang MỞ. Trước đây kể cả lúc đã khoá màn hình (bé
+  // nghe truyện khoá máy — cách dùng phổ biến nhất trên điện thoại) app vẫn vẽ lại cả trình
+  // phát 2 lần mỗi giây dù không ai nhìn thấy. Âm thanh vẫn phát bình thường (không phụ thuộc
+  // việc vẽ này); mở lại màn hình là cập nhật ngay vị trí đang phát.
   useEffect(() => {
     if (!adapter) return;
-    const id = setInterval(() => {
+    const sync = () => {
       setCurrent(adapter.getCurrentTime());
       setDuration(adapter.getDuration());
       setPaused(adapter.isPaused());
+    };
+    const id = setInterval(() => {
+      if (document.visibilityState === 'visible') sync();
     }, 500);
-    return () => clearInterval(id);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') sync();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      clearInterval(id);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
   }, [adapter]);
 
   const togglePlayPause = () => {

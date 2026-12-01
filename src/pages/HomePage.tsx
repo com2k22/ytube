@@ -4,6 +4,8 @@ import { PlaylistCard } from '@/components/common/PlaylistCard';
 import { useHomeContent } from '@/hooks/useHomeContent';
 import { useIsPhoneScreen } from '@/lib/screenSize';
 import { MobileHomePage } from '@/pages/mobile/MobileHomePage';
+import { useProfileContext } from '@/context/ProfileContext';
+import { ConnectionProblemNote } from '@/components/common/ConnectionProblemNote';
 
 /**
  * HomePage — Trang chủ, 4 khu: Tiếp tục xem / Danh sách / Video đề xuất / Kênh yêu thích.
@@ -24,9 +26,11 @@ export function HomePage() {
 function HomePageDesktop() {
   const navigate = useNavigate();
   const home = useHomeContent();
+  const { error: profilesError } = useProfileContext();
   const {
     activeProfile,
     loading,
+    sourcesError,
     sources,
     labelsOf,
     channels,
@@ -37,7 +41,13 @@ function HomePageDesktop() {
     openContinuingVideo,
   } = home;
 
-  if (!activeProfile) return null;
+  if (!activeProfile) {
+    return profilesError ? (
+      <main className="main">
+        <ConnectionProblemNote />
+      </main>
+    ) : null;
+  }
 
   return (
     <main className="main">
@@ -45,9 +55,11 @@ function HomePageDesktop() {
         Xin chào, <span className="accent">{activeProfile.name}</span> 👋
       </div>
 
-      {loading && <p style={{ opacity: 0.6 }}>Đang tải nội dung...</p>}
+      {loading && !sourcesError && <p style={{ opacity: 0.6 }}>Đang tải nội dung...</p>}
 
-      {!loading && sources.length === 0 && (
+      {sourcesError && sources.length === 0 && <ConnectionProblemNote />}
+
+      {!loading && !sourcesError && sources.length === 0 && (
         <p style={{ opacity: 0.7, maxWidth: 480 }}>
           Chưa có nội dung nào trong whitelist của {activeProfile.name}. Bấm 🔒 Bố mẹ ở cuối menu bên trái để thêm
           playlist, video hoặc kênh đầu tiên nhé.

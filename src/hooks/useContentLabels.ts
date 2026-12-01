@@ -1,7 +1,14 @@
 import { useCallback, useEffect, useState } from 'react';
 import { supabase } from '@/lib/supabaseClient';
 import { getFamilyId } from '@/lib/familyId';
+import { readMemoryCache, writeMemoryCache } from '@/lib/memoryCache';
 import type { ContentLabel } from '@/types';
+
+/** Khoá "nhớ tạm" (xem src/lib/memoryCache.ts) — nhãn của đúng gia đình đã ghép. */
+const cacheKeyOf = () => {
+  const familyId = getFamilyId();
+  return familyId ? `content_labels:${familyId}` : null;
+};
 
 /**
  * useContentLabels — đọc & quản lý danh sách NHÃN dùng để gán cho video/playlist đã thêm
@@ -11,16 +18,24 @@ import type { ContentLabel } from '@/types';
  * is_priority/is_hidden (hành vi đặc biệt phải giữ cố định), chỉ cho đổi TÊN nếu muốn.
  */
 export function useContentLabels() {
-  const [labels, setLabels] = useState<ContentLabel[]>([]);
-  const [loading, setLoading] = useState(true);
+  // Có sẵn bản "nhớ tạm" (vd quay lại Trang chủ) → hiện ngay, tải bản mới ngầm.
+  const [labels, setLabels] = useState<ContentLabel[]>(() => readMemoryCache(cacheKeyOf()) ?? []);
+  const [loading, setLoading] = useState(() => !readMemoryCache(cacheKeyOf()));
 
   const refresh = useCallback(async () => {
-    setLoading(true);
     const familyId = getFamilyId();
     if (!familyId) {
       setLabels([]);
       setLoading(false);
       return;
+    }
+    const cacheKey = cacheKeyOf();
+    const cached = readMemoryCache<ContentLabel[]>(cacheKey);
+    if (cached) {
+      setLabels(cached);
+      setLoading(false);
+    } else {
+      setLoading(true);
     }
     const { data, error } = await supabase
       .from('content_labels')
@@ -33,6 +48,7 @@ export function useContentLabels() {
       setLoading(false);
       return;
     }
+    writeMemoryCache(cacheKey, data ?? []);
     setLabels(data ?? []);
     setLoading(false);
   }, []);
