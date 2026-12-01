@@ -26,9 +26,9 @@ mục "Sự cố gần đây" và việc tự dọn dữ liệu cũ.
 - Khi tua: hiện thanh thời gian ở đáy, chấm đỏ ở đúng mốc đang tua tới, phía trên là **ảnh xem
   trước** của đoạn video ở mốc đó + giờ to rõ. Trong lúc giữ phím video không bị giật tới giật
   lui — thả phím mới tải video tại mốc mới (1 lần duy nhất).
-- Ảnh xem trước: video YouTube dùng "bảng ảnh tua" của chính YouTube (qua `/api/yt-storyboard`
-  — không phải API chính thức, YouTube đổi thì tự dùng 3 ảnh chụp sẵn ở 1/4, 1/2, 3/4 video);
-  video Google Drive/Dropbox thì app tự lấy khung hình thật ở mốc đó.
+- Ảnh xem trước: video Google Drive/Dropbox hiện đúng khung hình thật ở mốc đang tua; video
+  YouTube hiện ảnh gần nhất trong 3 ảnh YouTube chụp sẵn (1/4, 1/2, 3/4 video) — "bảng ảnh tua"
+  chi tiết như app YouTube TV chỉ có qua dịch vụ nội bộ của YouTube, máy chủ app bị YouTube chặn.
 - Bấm OK tạm dừng cũng hiện thanh thời gian để bé thấy đang ở đâu.
 - Video Google Drive/Dropbox độ phân giải thấp giờ lấp đầy khung (trước đây hiện nhỏ ở góc).
 

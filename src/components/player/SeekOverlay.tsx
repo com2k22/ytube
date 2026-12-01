@@ -3,8 +3,7 @@ import { formatClock } from '@/utils/formatClock';
 
 /**
  * Nguồn ảnh xem trước khi tua:
- *  - youtube: bảng ảnh "storyboard" của YouTube (giống app YouTube trên TV) — lấy qua
- *    /api/yt-storyboard; không lấy được thì dùng 3 ảnh chụp sẵn của YouTube (1/4, 1/2, 3/4 video).
+ *  - youtube: 3 ảnh YouTube chụp sẵn ở 1/4, 1/2, 3/4 video — chọn ảnh gần mốc đang tua nhất.
  *  - direct: video/audio link trực tiếp (Google Drive/Dropbox/mp4...) — 1 thẻ <video> nhỏ, tắt
  *    tiếng, tự nhảy tới đúng mốc đang tua để hiện khung hình ở đó. Audio thuần (không có hình)
  *    thì hiện ảnh đại diện nếu có.
@@ -61,81 +60,21 @@ export function SeekOverlay({ target, duration, showPreview, preview, raised }: 
 }
 
 // ---------------------------------------------------------------------------------------
-// YouTube: storyboard
+// YouTube: ảnh chụp sẵn
 // ---------------------------------------------------------------------------------------
-interface StoryboardLevel {
-  url: string;
-  width: number;
-  height: number;
-  count: number;
-  cols: number;
-  rows: number;
-  intervalMs: number;
-}
-
-/** Nhớ storyboard đã hỏi của từng video (suốt lần mở app) — null = không có, dùng ảnh dự phòng. */
-const storyboardCache = new Map<string, Promise<StoryboardLevel | null>>();
-
-function loadStoryboard(videoId: string): Promise<StoryboardLevel | null> {
-  const hit = storyboardCache.get(videoId);
-  if (hit) return hit;
-  const promise = fetch(`/api/yt-storyboard?v=${encodeURIComponent(videoId)}`)
-    .then((r) => (r.ok && (r.headers.get('content-type') ?? '').indexOf('json') >= 0 ? r.json() : null))
-    .then((data: { levels?: StoryboardLevel[] } | null) => {
-      const levels = (data?.levels ?? []).filter((l) => l && l.width > 0 && l.intervalMs > 0);
-      if (levels.length === 0) return null;
-      // Chọn mức ảnh vừa đủ nét cho ô xem trước: rộng nhất nhưng không quá 320px (tấm ảnh lớn
-      // hơn tải lâu mà ô xem trước cũng không hiện hết được).
-      const sorted = levels.slice().sort((a, b) => a.width - b.width);
-      let pick = sorted[0];
-      for (const l of sorted) if (l.width <= 320) pick = l;
-      return pick;
-    })
-    .catch(() => null);
-  storyboardCache.set(videoId, promise);
-  return promise;
-}
-
+/**
+ * YouTube tự chụp sẵn 3 ảnh cho mọi video, ở khoảng 1/4, 1/2 và 3/4 độ dài (hq1/hq2/hq3.jpg —
+ * địa chỉ công khai, cùng chỗ với ảnh đại diện video). Tua tới đoạn nào thì hiện ảnh gần đoạn đó
+ * nhất — đủ để bé hình dung đang ở đầu, giữa hay cuối video.
+ *
+ * GHI CHÚ: app YouTube trên TV dùng "bảng ảnh tua" chi tiết hơn (mỗi vài giây 1 ảnh), nhưng bảng
+ * đó chỉ lấy được qua dịch vụ nội bộ của YouTube và YouTube chặn máy chủ hỏi (bắt xác minh "không
+ * phải robot") — đã thử ở v1.3.0, không dùng được, nên dùng 3 ảnh chính thức này.
+ */
 function YoutubeFrame({ videoId, target, duration }: { videoId: string; target: number; duration: number }) {
-  const [level, setLevel] = useState<StoryboardLevel | null | undefined>(undefined);
-  const [fallbackFailed, setFallbackFailed] = useState(false);
-
-  useEffect(() => {
-    let alive = true;
-    setLevel(undefined);
-    setFallbackFailed(false);
-    loadStoryboard(videoId).then((l) => {
-      if (alive) setLevel(l);
-    });
-    return () => {
-      alive = false;
-    };
-  }, [videoId]);
-
-  if (level) {
-    const perSheet = level.cols * level.rows;
-    const index = Math.max(0, Math.min(level.count - 1, Math.floor((target * 1000) / level.intervalMs)));
-    const sheet = Math.floor(index / perSheet);
-    const within = index % perSheet;
-    const col = within % level.cols;
-    const row = Math.floor(within / level.cols);
-    const url = level.url.replace('$M', String(sheet));
-    return (
-      <div
-        className="seek-preview-img"
-        style={{
-          backgroundImage: `url("${url}")`,
-          backgroundSize: `${level.cols * 100}% ${level.rows * 100}%`,
-          backgroundPosition: `${level.cols > 1 ? (col / (level.cols - 1)) * 100 : 0}% ${
-            level.rows > 1 ? (row / (level.rows - 1)) * 100 : 0
-          }%`,
-        }}
-      />
-    );
-  }
-
-  // Chưa có/không có storyboard → 3 ảnh YouTube tự chụp sẵn ở 1/4, 1/2, 3/4 video (gần đúng).
-  if (fallbackFailed) return null;
+  const [failed, setFailed] = useState(false);
+  useEffect(() => setFailed(false), [videoId]);
+  if (failed) return null;
   const f = duration > 0 ? target / duration : 0;
   const which = f < 0.375 ? 'hq1' : f < 0.625 ? 'hq2' : 'hq3';
   return (
@@ -143,7 +82,7 @@ function YoutubeFrame({ videoId, target, duration }: { videoId: string; target: 
       className="seek-preview-img"
       src={`https://i.ytimg.com/vi/${videoId}/${which}.jpg`}
       alt=""
-      onError={() => setFallbackFailed(true)}
+      onError={() => setFailed(true)}
     />
   );
 }
